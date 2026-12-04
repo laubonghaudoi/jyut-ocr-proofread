@@ -1,5 +1,18 @@
 # 更新摘要
 
+## Unreleased — 雙引擎數字回填、目錄引導頁碼、反置圓括號防漏同 final 覆核警告補強
+
+- 背景：核對多冊現代橫排編年大事記、文獻彙編同人物名錄嘅雙引擎機校稿，定位出四處管線級系統性漏補與括號殘留：
+  1. `runs` 階段將行首或句末標點後嘅 1–3 位阿拉伯數字一律視作獨立項號／腳註號攔截，導致雙引擎一致讀出嘅 `7月12日`、`。8月1日`、`。19日`、`20世紀`、`80年代` 及跨行 `第\n1師` 漏寫數字而殘留裸 `月12日` 或 `YYYY年月`；頁首首行帶 Markdown `# ` 結構標記嘅 `# 1920年` 亦因首間隙無換行符而被拒寫成 `# 年`。
+  2. `marks` 階段 `K-seq` 要求括號數字必須按 `+1` 連號遞增，將目錄引導符後跳頁遞增嘅括號頁碼（如 `……（68）`、`……（70）`、`……（75）`）拒寫而留下空括號 `……（）`。
+  3. 引擎 B 內嵌於 `<br>` 或行內嘅雙角座標框 `(x1,y1),(x2,y2)` 未被行級 `GROUNDING_LINE` 剝除、單間隙內巢狀圓括號 `（…（…）…）` 只剝一層，以及版面字數失配頁（`offsets_valid=False`）喺預設開啟 `--keep-arabic-numerals` 下退回 `own=None`，令閉合無字括號被反置寫入成 `）（` 或 `））（（`。
+- 修復：
+  - `scripts/jyut_ocr/repair/runs.py`：新增 `_attached_date_or_era`，當雙引擎一致將 1–3 位數字無空白／無標點直接黏附於合法月份、日期、世紀、年代或 `第` 後序數單位字（並排除腳註區塊及「日本」「日記」「月令」「月刊」等雙音節實詞）時，放行寫入而唔誤當獨立項號或句末註號；同時放行頁首 `gap.k == 0` 緊隨 `# ` 等行首結構標記之後嘅雙引擎一致 run（修復頁頂 `# 年`）。
+  - `scripts/jyut_ocr/repair/rules.py`：`Figure`、`engine_a_figures` 同 `bracket_figure` 標記目錄引導符行尾括號頁碼（`leader`），`sequence_problem`（`K-seq`）對有鄰近引導頁碼且單調不減嘅目錄頁碼放行，同時繼續攔截破壞單調性嘅誤讀頁碼。
+  - `scripts/jyut_ocr/proofread/core.py`、`markers.py`、`pipeline.py`：`strip_grounding` 一併剝除行內雙角座標框 `INLINE_GROUNDING_BOX`（保留單對 `(1,2)` 正文括號）；`unpaired_brackets` 循環剝除巢狀閉合括號對；`pipeline.py` 喺開啟 `--keep-arabic-numerals` 嘅合併頁即使 `offsets_valid=False` 仍傳入空 `Counter` 而非 `None`，避免全頁退回寫入反置 `）（`。
+  - `scripts/audit_ocr_markdown.py` 同 `references/common-ocr-traps.md`：於 `--mode final` 新增 `headless-date-or-year`（攔 `# 年`、`YYYY年月` 同裸 `月N日`，豁免 `本月15日`、`×月12日` 等合法寫法）同 `suspicious-reversed-parentheses`（攔 `））（（` 同無鄰近配對之 `）（`，豁免 `（摘錄）（一九二〇年）` 等合法並排短括註）兩項高信噪比警告，並將泛化陷阱同首字形近短行重影規則寫入 `common-ocr-traps.md`。
+- 測試：於 `tests/check_repair_runs.py`、`tests/check_repair_rules.py`、`tests/check_brackets.py`、`tests/check_engine_text.py` 同 `tests/test_ocr_markdown_scripts.py` 補入正向修復例同負向近似例（句末註號、「。2日本」、越界月日、逆序目錄頁碼、行內 `(1,2)`、合法並排括號等）。
+
 ## Unreleased — 實戰校對陷阱收斂：HTML 表格結構審查、final 模式七項覆核警告、數位倉儲尾頁候選同校勘規則補充
 
 - 背景：逐頁對照 37 冊（逾 6,500 頁）晚清至民國掃描文獻審核雙引擎機校稿（`machine` → `proofread`），反覆見到八類跨書系統性錯漏：多處 `# ` 氾濫與標題跳級、影子圖書館英文／JSON 元數據尾頁混入正文、直排內嵌西文漏讀成空括號或 `口口`／`□□`、無框線固定欄位名錄表跨頁結構分裂與 HTML `<table>` 未驗欄寬、跨頁接縫書眉頁碼黏入句中、孤立 `〇` 誤代句號 `。` 與行側著重密點誤生句號串、雙引擎同段局部重影衍文，以及鉛字 180° 倒植與原印跳頁號誤判缺頁。

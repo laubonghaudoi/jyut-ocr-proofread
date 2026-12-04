@@ -32,6 +32,9 @@ def check_strip_grounding() -> None:
     # Printed text with brackets inside a line is not a box.
     assert pp.strip_grounding(f"見第(1,2)條{BODY}") == f"見第(1,2)條{BODY}"
     assert pp.strip_grounding(f"{BODY}\n（一）{BODY}") == f"{BODY}\n（一）{BODY}"
+    # Inline or <br>-attached two-corner boxes are stripped too.
+    assert pp.strip_grounding(f"{BODY}<br>(346,309),(772,738)") == f"{BODY}<br>"
+    assert pp.strip_grounding(f"<td>{BODY[:4]}(120, 88), (838, 450)</td>") == f"<td>{BODY[:4]}</td>"
     # Nothing left of a box to count as a bracket.
     _, gaps = pp.engine_gaps(pp.strip_grounding(f"(346,309),(772,738)\n{BODY}"))
     assert not any(pp.bracket_kinds(gap) for gap in gaps), gaps
@@ -49,7 +52,17 @@ def check_box_never_written_as_brackets() -> None:
     assert not any(c in markdown for c in "（）()"), markdown
     assert record["engineBrackets"] == {"inserted": 0, "moved": 0}, record["engineBrackets"]
     assert pp.CJK(markdown) == BODY, markdown
-    print("page run: engine B's grounding box is not written as brackets")
+    # Even when blocks CJK length mismatches draft (offsets_valid is False) or
+    # inline two-corner boxes stand after <br>, --keep-arabic-numerals never
+    # writes closed CJK-free figure/box brackets back as reversed ）（ / ））（（.
+    bad_blocks = [stand_in.block(BODY[:-1], [0.3, 0.1, 0.4, 0.8])]
+    with stand_in.book({1: (bad_blocks, f"{BODY}<br>(346,309),(772,738)")}) as root:
+        # Engine A draft has (12) in a gap while bad_blocks is 1 char shorter.
+        (root / "a" / "page-0001.txt").write_text(f"{BODY[:6]}(12){BODY[6:]}\n", encoding="utf-8")
+        model = stand_in.StandIn(census=0)
+        record2, markdown2 = stand_in.run(root, model)[1]
+    assert "）（" not in markdown2 and "））（（" not in markdown2, markdown2
+    print("page run: engine B's grounding box and mismatched-block closed pairs are not written as brackets")
 
 
 def check_prompts() -> None:

@@ -700,6 +700,43 @@ def imprint_checks() -> None:
               f"a figure of three digits opening a line is the line's own number, one of four a year: {a!r} -> {wanted}")
 
 
+def date_and_heading_checks() -> None:
+    """Dates, centuries, decades, `第`-ordinals and page-opening `# YYYY年`
+    headings agreed by both engines are woven; look-alike footnote numbers and
+    lexical compounds stay blocked."""
+    text, records, doubts = run_page(
+        "# 年\n\n月12日，甲乙。月1日，丙丁。日，戊己。世纪年代，第\n师。",
+        "1927年\n7月12日，甲乙。8月1日，丙丁。19日，戊己。20世纪80年代，第\n1师。",
+        "# 1927年\n\n7月12日，甲乙。8月1日，丙丁。19日，戊己。20世纪80年代，第\n1师。",
+    )
+    check(
+        text == "# 1927年\n\n7月12日，甲乙。8月1日，丙丁。19日，戊己。20世纪80年代，第\n1师。"
+        and not doubts
+        and {r["rule"] for r in records} == {"N1"},
+        f"N1: page-opening `# 1927年` and agreed month/day/century/decade/ordinal runs are woven ({text!r}, {doubts})",
+    )
+    # Line-wrapped day right after `月` even before `日本` (`8月\n15日日本...`).
+    text, records, doubts = run_page("于8月\n日日本投降。", "于8月\n15日日本投降。", "于8月\n15日日本投降。")
+    check(
+        text == "于8月\n15日日本投降。" and not doubts and [r["rule"] for r in records] == ["N1"],
+        f"N1: a line-wrapped day between `月` and `日` is woven even before `日本` ({text!r}, {doubts})",
+    )
+    # Negative look-alikes: sentence-end figure before lexical `日本` / `月令`,
+    # out-of-range month/day, or end-of-line note call with trailing newline.
+    for page, a, b, label in (
+        ("甲乙。日本外务省档案。", "甲乙。2日本外务省档案。", "甲乙。2日本外务省档案。", "lexical 日本"),
+        ("甲乙。月令所载。", "甲乙。3月令所载。", "甲乙。3月令所载。", "lexical 月令"),
+        ("甲乙。月12日。", "甲乙。15月12日。", "甲乙。15月12日。", "month > 12"),
+        ("甲乙。日，丙丁。", "甲乙。35日，丙丁。", "甲乙。35日，丙丁。", "day > 31"),
+        ("甲乙。\n\n月令篇。", "甲乙。1\n月令篇。", "甲乙。1\n\n月令篇。", "trailing break after note call"),
+    ):
+        got, recs, dbts = run_page(page, a, b)
+        check(
+            got == page and not recs and [d[0] for d in dbts] == ["run-no-place"],
+            f"date look-alike ({label}) stays blocked as run-no-place ({got!r}, {dbts})",
+        )
+
+
 def missing_glyph_checks() -> None:
     """The □ a book prints for a character it lacks, on lines of 天地会 2's
     scans 79 and 260: written where both engines read it, a doubt where they
@@ -1533,6 +1570,7 @@ def main() -> int:
     unit_checks()
     cell_checks()
     imprint_checks()
+    date_and_heading_checks()
     missing_glyph_checks()
     one_engine_checks()
     agreed_checks()

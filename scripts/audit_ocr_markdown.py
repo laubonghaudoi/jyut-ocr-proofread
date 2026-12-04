@@ -675,6 +675,41 @@ _REPO_METADATA_TAIL_RE = re.compile(
 _INTRA_LINE_DUPLICATE_RE = re.compile(
     r"([\u3400-\u9fff\U00020000-\U0003ffff]{18,})[，。、；： \t\u3000]*\1"
 )
+_HEADLESS_YEAR_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+年[ \t]*$")
+_BARE_DATE_RE = re.compile(
+    r"(?<![0-9０-９〇零一二三四五六七八九十廿卅正腊臘元冬閏闰本上中下前次當当每逐某同數数幾几半雙双整滿满連连×xX□口？?])"
+    r"月[0-9０-９]{1,2}[日号號]"
+    r"|[0-9０-９]{4}年月(?:[0-9０-９]{1,2}[日号號]?|[初底末中上下半間间，。、；：\s]|$)"
+)
+_REVERSED_DOUBLE_PAREN_RE = re.compile(r"[）)][ \t]*[）)][ \t]*[（(][ \t]*[（(]")
+
+
+def _has_spurious_reversed_parens(text: str, window: int = 80) -> bool:
+    """Detect doubled reversed parentheses ））（（ or non-local ）（ artifacts."""
+    if _REVERSED_DOUBLE_PAREN_RE.search(text):
+        return True
+    for match in re.finditer(r"）（", text):
+        close_depth = 1
+        for pos in range(match.start() - 1, max(-1, match.start() - window - 1), -1):
+            if text[pos] == "）":
+                close_depth += 1
+            elif text[pos] == "（":
+                close_depth -= 1
+                if close_depth == 0:
+                    break
+        if close_depth != 0:
+            return True
+        open_depth = 1
+        for pos in range(match.end(), min(len(text), match.end() + window)):
+            if text[pos] == "（":
+                open_depth += 1
+            elif text[pos] == "）":
+                open_depth -= 1
+                if open_depth == 0:
+                    break
+        if open_depth != 0:
+            return True
+    return False
 
 
 def _offset_to_line_number(masked_text: str, offset: int) -> int:
@@ -817,7 +852,29 @@ def _final_review_warning_issues(text: str, scope: str) -> list[Issue]:
                     "empty-parentheses",
                     line_number,
                     f"{scope}: empty or placeholder parentheses; verify whether "
-                    "embedded Latin text or a note was dropped",
+                    "embedded Latin text, a contents page number, or a note was dropped",
+                )
+            )
+        if _HEADLESS_YEAR_HEADING_RE.match(stripped_links) or _BARE_DATE_RE.search(
+            stripped_links
+        ):
+            issues.append(
+                Issue(
+                    "warning",
+                    "headless-date-or-year",
+                    line_number,
+                    f"{scope}: bare '月N日', 'YYYY年月', or '# 年' heading; "
+                    "verify whether an Arabic year or month figure was dropped",
+                )
+            )
+        if _has_spurious_reversed_parens(stripped_links):
+            issues.append(
+                Issue(
+                    "warning",
+                    "suspicious-reversed-parentheses",
+                    line_number,
+                    f"{scope}: doubled '））（（' or non-local '）（' parentheses; "
+                    "verify whether grounding boxes or cross-page brackets leaked",
                 )
             )
         has_isolated_circle = any(

@@ -772,6 +772,26 @@ def shape_checks() -> None:
         doubts = [(d[0], d[3].get("rule")) for d in plan.doubts]
         check(out == want if want else (out == page and doubts == [("MARK-STANDIN", "K1")]),
               f"K1 on a made-up page {page!r}, engine A {a!r}: {out!r}, doubts {doubts}")
+    # K-seq on contents leader page numbers: non-decreasing jumps (`68`, `70`,
+    # `75`, and trailing `80` at the page's bottom) settle `（）` -> `（70）` and
+    # `（80）`, while an out-of-order `（72）` after `（75）` is refused as
+    # `MARK-FIGURE-LOST`.
+    toc_page = "甲篇……（68）\n乙篇……（）\n丙篇……（75）\n丁篇……（）\n戊篇……（）\n"
+    toc_a = "甲篇……（68）\n乙篇……（70）\n丙篇……（75）\n丁篇……（72）\n戊篇……（80）\n"
+    toc_book = SimpleNamespace(pages={1: SimpleNamespace(
+        sealed_text=toc_page, record={}, engine_a_blocks=lambda: [],
+        engine_a_text=lambda: toc_a, engine_b_text=lambda: toc_page)})
+    toc_model = {"pages": {"1": {"contents": True}}, "contents": {"runs": []}, "gates": {}}
+    toc_plan = rr.marks(toc_book, toc_model, {1: toc_page}, [1], facts)
+    toc_out = toc_page
+    for e in sorted(toc_plan.edits, key=lambda e: -e.start):
+        toc_out = toc_out[:e.start] + e.after + toc_out[e.end:]
+    check(
+        toc_out == "甲篇……（68）\n乙篇……（70）\n丙篇……（75）\n丁篇……（）\n戊篇……（80）\n"
+        and [(d.kind, d.fields.get("rule"), d.fields.get("proposed")) for d in toc_plan.doubts]
+        == [("MARK-FIGURE-LOST", "K-seq", "……（72）\n")],
+        f"K-seq on contents leader page numbers settles monotonic 70/80 and refuses out-of-order 72 ({toc_out!r}, {toc_plan.doubts})",
+    )
 
 
 def k11(page: str, a: str | list[tuple[str, str]], b: str) -> tuple[str, list[str], list[tuple[str, str, str]]]:

@@ -970,6 +970,9 @@ class Gap:
     bare: tuple[bool, bool] = (False, False)
     cells: list[int] = field(default_factory=list)
     cell_lost: int = 0
+    before_char: str = ""
+    after_tail: str = ""
+    in_note: bool = False
 
 
 class PageRuns:
@@ -1029,7 +1032,10 @@ class PageRuns:
         return Gap(k, start, end, tokens(self.text[start:end], "page", k == 0),
                    tokens(a_raw, "a", k == 0) if a_raw is not None else None,
                    tokens(b_raw, "b", k == 0) if b_raw is not None else None, a_raw, b_raw, ia,
-                   edge="start" if k == 0 else "end" if k == len(self.s.chars) else "")
+                   edge="start" if k == 0 else "end" if k == len(self.s.chars) else "",
+                   before_char=self.s.chars[k - 1] if k > 0 else "",
+                   after_tail=self.text[end:end + 8] if k < len(self.s.chars) else "",
+                   in_note=self.a_label(k) in pp.NOTE_BLOCK_LABELS)
 
     def gaps(self) -> Iterable[Gap]:
         for k in range(len(self.s.chars) + 1):
@@ -1114,6 +1120,57 @@ def unread_tables(page: PageRuns) -> list[tuple[int, int]]:
             if not any(of_rebuilt(k) for k in range(bisect_left(page.s.offsets, start), bisect_left(page.s.offsets, end)))]
 
 
+_MONTH_WORD_RE = re.compile(r"^月(?:令|球|色|亮|光|刊|報|报|俸|薪|餅|饼|琴|臺|台|宮|宫|氏)")
+_DAY_WORD_RE = re.compile(
+    r"^日(?:本|記|记|報|报|軍|军|寇|人|兵|艦|舰|方|商|使|領|领|僑|侨|文|語|语|書|书|常|用|品|"
+    r"益|漸|渐|趨|趋|久|後|后|前|間|间|出|落|蝕|食|曆|历|期|程|誌|志|課|课|業|业|給|给|薪|資|资|"
+    r"額|额|產|产|貨|货|元|圓|圆|系|式|籍|曜)"
+)
+_HAO_DATE_RE = re.compile(r"^[号號](?:[，。、；：？！）》」』\s上下午晨晚夜凌晨拂曉晓電电]|$)")
+_YEAR_UNIT_RE = re.compile(
+    r"^年(?:[0-9\uff10-\uff19一二三四五六七八九十廿卅春夏秋冬正腊臘月月底末初，。、；：\s]|$)"
+)
+_ORDINAL_UNITS = frozenset("次屆届期卷册冊章節节條条款項项編编部篇頁页號号名位軍军師师團团營营連连排班路縱纵隊队")
+
+
+def _attached_date_or_era(gap: Gap | None, run: Token, toks: Sequence[Token]) -> bool:
+    """Whether RUN is a 1-3 digit date, century, decade or `第`-ordinal number
+    that both engines glue directly to the CJK unit character opening
+    GAP.after_tail (no space, break or mark after RUN in either engine, and
+    not in a footnote block): `7月12日`, `。8月1日`, `。19日，`, `20世纪`,
+    `80年代`, `第\\n1師` (check_repair_runs)."""
+    if gap is None or gap.in_note or gap.a is None or gap.b is None or not gap.after_tail:
+        return False
+    plain = [t for t in toks if t.kind != MARKUP]
+    if not plain or plain[-1] is not run or not re.fullmatch(r"[0-9\uff10-\uff19]{1,3}", run.raw):
+        return False
+    other = gap.b if toks is gap.a else gap.a
+    plain_other = [t for t in other if t.kind != MARKUP]
+    if not plain_other or plain_other[-1].kind != RUN or plain_other[-1].key != run.key:
+        return False
+    val = int(run.raw.translate(RUN_FOLD))
+    if val < 1:
+        return False
+    tail, before = gap.after_tail, gap.before_char
+    if 1 <= val <= 12 and tail.startswith("月") and not _MONTH_WORD_RE.match(tail):
+        return True
+    if 1 <= val <= 31 and before == "月" and tail[:1] in ("日", "号", "號"):
+        return True
+    if 1 <= val <= 31 and tail.startswith("日") and not _DAY_WORD_RE.match(tail):
+        return True
+    if 1 <= val <= 31 and _HAO_DATE_RE.match(tail):
+        return True
+    if 1 <= val <= 25 and tail.startswith(("世纪", "世紀")):
+        return True
+    if val in (10, 20, 30, 40, 50, 60, 70, 80, 90) and tail.startswith("年代"):
+        return True
+    if 1 <= val <= 999 and _YEAR_UNIT_RE.match(tail):
+        return True
+    if before == "第" and 1 <= val <= 999 and tail[:1] in _ORDINAL_UNITS:
+        return True
+    return False
+
+
 def line_figure(text: str) -> bool:
     """Whether TEXT begins with a figure of its own: one to three digits
     (LINE_FIGURE_DIGITS) that end it or stand before a space (`18`,
@@ -1121,13 +1178,16 @@ def line_figure(text: str) -> bool:
     return re.match(rf"[0-9\uff10-\uff19]{{1,{LINE_FIGURE_DIGITS}}}(?: |$)", text) is not None
 
 
-def line_initial_figure(a_toks: Sequence[Token], run: Token, edge_start: bool = False) -> bool:
+def line_initial_figure(
+    a_toks: Sequence[Token], run: Token, edge_start: bool = False, gap: Gap | None = None
+) -> bool:
     """Whether RUN opens a line of engine A's text with a figure of its own
     (line_figure), after a break - or at the engine's text start when the
-    gap is the page's leading edge - with nothing but opening brackets
+    gap is the engine's leading edge - with nothing but opening brackets
     before it on the line: a footnote's or item's own number, which this
-    stage never writes."""
-    if not line_figure(run.raw):
+    stage never writes (unless both engines attach it directly to a calendar
+    or ordinal unit character: _attached_date_or_era)."""
+    if not line_figure(run.raw) or _attached_date_or_era(gap, run, a_toks):
         return False
     before = [t for t in a_toks if t.end <= run.start and t.kind not in (SPACE, MARKUP)]
     while before and before[-1].kind == MARK and before[-1].cls in OPEN_CLASSES:
@@ -1137,15 +1197,18 @@ def line_initial_figure(a_toks: Sequence[Token], run: Token, edge_start: bool = 
     return before[-1].kind == BREAK
 
 
-def note_like(a_toks: Sequence[Token]) -> bool:
+def note_like(a_toks: Sequence[Token], gap: Gap | None = None) -> bool:
     """Whether engine A's gap ends with a figure of one to three digits right
     after the mark that ends a sentence (and the bracket or quote closing
     it): the place of a note number, which the engines may have read as
-    plain figures both."""
+    plain figures both (unless both engines attach it directly to a calendar
+    or ordinal unit character: _attached_date_or_era)."""
     items = [t for t in a_toks if t.kind not in (MARKUP,)]
     while items and items[-1].kind in (SPACE, BREAK):
         items.pop()
     if len(items) < 2 or items[-1].kind != RUN or not re.fullmatch(r"[0-9\uff10-\uff19]{1,3}", items[-1].raw):
+        return False
+    if _attached_date_or_era(gap, items[-1], a_toks):
         return False
     before = items[:-1]
     while before and before[-1].kind == MARK and before[-1].cls in CLOSE_CLASSES:
@@ -1214,9 +1277,9 @@ def weave(gap: Gap) -> tuple[str, str, list[str]] | tuple[None, str, list[str]]:
     gap.wrote, gap.dropped, gap.cells, gap.cell_lost = [], 0, [], 0
     if any(t.kind in (MARKER, OTHER) for t in a_toks) or any(t.kind in (MARKER, OTHER) for t in p_toks):
         return None, "a note marker or unknown markup stands in the gap", names
-    if any(line_initial_figure(a_toks, run, gap.k == 0) for run in a_runs):
+    if any(line_initial_figure(a_toks, run, gap.k == 0, gap) for run in a_runs):
         return None, "a figure opens a line in engine A", names
-    if note_like(a_toks):
+    if note_like(a_toks, gap):
         return None, "a short figure right after a sentence's end may be a note number", names
     a_lines = _lines_of(a_toks)
     if len(a_lines) > 1 and (any(runs_of(line) for line in a_lines[1:-1])
@@ -1244,8 +1307,10 @@ def weave(gap: Gap) -> tuple[str, str, list[str]] | tuple[None, str, list[str]]:
         return new, why, names
     # T1: every mark of the engines stands on the page.  Each run goes after
     # the engine mark before it (its page match) or before the one after it;
-    # on the page side of a break where engine A breaks the line beside it.
-    if not a_marks and any(t.kind in (BREAK, STRUCT) for t in p_toks) and not any(t.kind == BREAK for t in a_toks):
+    # on the page side of a break where engine A breaks the line beside it
+    # (and after leading Markdown structure `# ` / `- ` at the page's very
+    # first line when no break stands in p_toks: check_repair_runs).
+    if not a_marks and any(t.kind == BREAK for t in p_toks) and not any(t.kind == BREAK for t in a_toks):
         return None, "the run's place among the page's marks is not unique", names
     # A connector the page holds as a run's own stays in the page's form: the
     # run is written with it in place of engine A's glyph for it (a
@@ -1296,9 +1361,10 @@ def weave(gap: Gap) -> tuple[str, str, list[str]] | tuple[None, str, list[str]]:
                     break
         else:
             at = 0
-            if break_before:
+            if break_before or gap.k == 0:
+                allowed = (SPACE, BREAK, STRUCT) if break_before else (SPACE, STRUCT)
                 for t in p_toks:
-                    if t.kind in (SPACE, BREAK, STRUCT):
+                    if t.kind in allowed:
                         at = t.end
                     else:
                         break
@@ -2842,7 +2908,7 @@ def _page_runs(page: PageRuns, plan: rr.Plan, inside: tuple[int, int] | None = N
                 # engine's (T1, no mark of the page left out), not otherwise.
                 names = [t.raw for t in a_runs]
                 why = "the engines' marks about the run differ"
-                if any(line_initial_figure(gap.a, run, gap.k == 0) for run in a_runs):
+                if any(line_initial_figure(gap.a, run, gap.k == 0, gap) for run in a_runs):
                     why = "a figure opens a line in engine A"
                 else:
                     new, tier, names = weave(gap)
@@ -2850,7 +2916,8 @@ def _page_runs(page: PageRuns, plan: rr.Plan, inside: tuple[int, int] | None = N
                         woven(gap, new, tier + " (engine B's marks differ)", names)
                         return None
                     on_b = Gap(gap.k, gap.start, gap.end, gap.page, gap.b, gap.a, gap.b_raw, gap.a_raw, gap.a_index,
-                               edge=gap.edge)
+                               edge=gap.edge, before_char=gap.before_char, after_tail=gap.after_tail,
+                               in_note=gap.in_note)
                     new, tier, names = weave(on_b)
                     if new is not None and tier == "T1" and not on_b.dropped and new != text[gap.start:gap.end]:
                         woven(on_b, new, tier + " (on engine B's marks)", names)

@@ -54,8 +54,12 @@ GAP_PAIR = re.compile(r"[（(︵][^（(︵）)︶]*[）)︶]")
 
 def unpaired_brackets(gap: str) -> list[str]:
     """The round brackets of an engine's gap (bracket_kinds) less each pair
-    opened and closed in it (GAP_PAIR)."""
-    return bracket_kinds(GAP_PAIR.sub("", gap))
+    opened and closed in it, nested pairs included (GAP_PAIR, check_brackets)."""
+    while True:
+        reduced = GAP_PAIR.sub("", gap)
+        if reduced == gap:
+            return bracket_kinds(gap)
+        gap = reduced
 
 
 def explain_by_brackets(mine: str, gaps: Sequence[str], other: str, others_own: int) -> str | None:

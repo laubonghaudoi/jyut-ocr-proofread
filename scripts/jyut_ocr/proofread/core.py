@@ -392,16 +392,19 @@ BRACKET_MISREADS = frozenset("一八")
 # none in engine A's drafts.  Its ASCII parentheses are brackets to engine_gaps,
 # so a box at the head of a page counted as two bracket pairs engine B read there,
 # which the bracket rule wrote into the text; and its digits stood as engine B's
-# reading of digits in a table cell (engine_table).  Only a line holding
-# nothing but boxes is taken for one: printed text such as (1,2) inside a line
-# is left alone.
+# reading of digits in a table cell (engine_table).  A single pair is stripped
+# only when it stands alone on a line (printed text such as (1,2) inside a line
+# is left alone); a two-or-more-corner grounding box ((346,309),(772,738)) is
+# stripped inline or after <br> too (check_engine_text).
 GROUNDING_LINE = re.compile(
     r"^[ \t]*\(\s*\d+\s*,\s*\d+\s*\)(?:\s*,\s*\(\s*\d+\s*,\s*\d+\s*\))*[ \t]*(?:\n|\Z)", re.M)
+INLINE_GROUNDING_BOX = re.compile(
+    r"\(\s*\d{1,4}\s*,\s*\d{1,4}\s*\)(?:\s*,\s*\(\s*\d{1,4}\s*,\s*\d{1,4}\s*\))+")
 
 
 def strip_grounding(text: str) -> str:
-    """Engine B's text without its grounding boxes (GROUNDING_LINE)."""
-    return GROUNDING_LINE.sub("", text)
+    """Engine B's text without its grounding boxes (GROUNDING_LINE, INLINE_GROUNDING_BOX)."""
+    return INLINE_GROUNDING_BOX.sub("", GROUNDING_LINE.sub("", text))
 
 
 def engine_gaps(text: str) -> tuple[str, list[str]]:

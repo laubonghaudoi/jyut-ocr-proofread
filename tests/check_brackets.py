@@ -28,6 +28,11 @@ chars, gaps = pp.engine_gaps("見者可知。（內便")
 check("engine_gaps characters", chars, "見者可知內便")
 check("engine_gaps gaps", gaps, ["", "", "", "", "。（", "", ""])
 check("bracket kinds", pp.bracket_kinds("）。(︵"), ["）", "（", "（"])
+check("unpaired_brackets strips nested closed pairs inside one gap",
+      [pp.unpaired_brackets("（B. Lominadze (1897-1935)）"),
+       pp.unpaired_brackets("）（1（2））"),
+       pp.unpaired_brackets("）（")],
+      [[], ["）"], ["）", "（"]])
 
 # explain_by_brackets, on readings measured on one page (engine A printed every bracket).
 check("insertion: B's 一 is A's opening bracket", pp.explain_by_brackets("", ["。（"], "一", 0), "")

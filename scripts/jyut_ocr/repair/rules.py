@@ -1166,6 +1166,9 @@ class Marks:
     def b_between(self, k1: int, k2: int) -> str | None:
         if k1 < 0:
             return None
+        if k2 == len(self.s.chars):
+            jb = self.to_b[k1] if 0 <= k1 < len(self.to_b) else None
+            return self.b.text[self.b.offsets[jb] + 1:] if jb is not None else None
         return ra.engine_between(self.b, self.to_b, k1, k2)
 
     def figure_glyphs(self, k1: int, k2: int) -> set[str]:
@@ -1211,8 +1214,11 @@ class Marks:
         span between them, the characters there engine A did not read, and
         what engine A read there."""
         shared = [k for k, j in enumerate(self.to_a) if j is not None]
-        for k1, k2 in ([(-1, shared[0])] if shared else []) + list(zip(shared, shared[1:])):
-            ia = self.to_a[k2]
+        pairs = ([(-1, shared[0])] if shared else []) + list(zip(shared, shared[1:]))
+        if shared and self.to_a[shared[-1]] == len(self.a.chars) - 1:
+            pairs.append((shared[-1], len(self.s.chars)))
+        for k1, k2 in pairs:
+            ia = len(self.a.chars) if k2 == len(self.s.chars) else self.to_a[k2]
             start, end = self.span(k1, k2)
             span, gap_raw = self.text[start:end], self.a.gaps[ia]
             if (k1 < 0 or ia == self.to_a[k1] + 1) and (span.strip() or marks_of(gap_raw)):
@@ -1230,10 +1236,14 @@ class Marks:
         proposals: list[tuple[int, int, str, str, dict[str, Any]]] = []
         for k1, k2, start, end, span, non, gap_raw in self.gaps():
             gap = marks_of(gap_raw)
-            found = (self.bracket_figure(k1, k2, span, non, gap, gap_raw)
-                     or self.line_figure(k1, k2, span, non, gap, gap_raw)
-                     or self.dash(k1, k2, span, non, gap_raw) or self.lone(k1, k2, span, non, gap)
-                     or self.heading_marks(k1, k2, span, non, gap_raw))
+            if k2 == len(self.s.chars):
+                found = (self.bracket_figure(k1, k2, span, non, gap, gap_raw)
+                         if ("（）" in span or "）（" in span or non) else None)
+            else:
+                found = (self.bracket_figure(k1, k2, span, non, gap, gap_raw)
+                         or self.line_figure(k1, k2, span, non, gap, gap_raw)
+                         or self.dash(k1, k2, span, non, gap_raw) or self.lone(k1, k2, span, non, gap)
+                         or self.heading_marks(k1, k2, span, non, gap_raw))
             if isinstance(found, Doubt):
                 plan.doubts.append(found)
                 continue
@@ -1324,8 +1334,15 @@ class Marks:
             same = pp.LEADER_READ.sub(pp.LEADER, marks_of(gap_raw[:brk]))[match.start("post"):]
             new = with_structure(tokens, lead + add + figure + ENGINE_MARKUP.sub("", same),
                                  ENGINE_MARKUP.sub("", match["post"][len(same):]))
+        line_start = self.text.rfind("\n", 0, self.span(k1, k2)[0]) + 1
+        line_before = self.text[line_start:self.span(k1, k2)[0]]
+        is_leader = bool(
+            (pp.LEADER in pre or pp.LEADER in lead or pp.LEADER_READ.search(line_before))
+            and (brk >= 0 or k2 == len(self.s.chars))
+        )
+        ia = len(self.a.chars) if k2 == len(self.s.chars) else self.to_a[k2]
         return new, "K1", {"figure": figure_value(figure[1:-1]), "style": "bracket", "standIns": "".join(non),
-                           "aIndex": self.to_a[k2]}
+                           "aIndex": ia, "leader": is_leader}
 
     # K1: a figure opening one of engine A's lines.
     def line_figure(self, k1: int, k2: int, span: str, non: list[str], gap: str, gap_raw: str) -> Any:
@@ -1647,12 +1664,14 @@ def at_record_spot(chars: str, start: int, end: int, before: str, after: str) ->
 class Figure:
     """A figure engine A read: its page, the index of engine A's character
     after it, its kind (`bracket`, `heading` - opening a heading of the page -
-    or `line`), its value and whether a dot follows it."""
+    or `line`), its value, whether a dot follows it, and whether it ends a
+    line that holds a contents leader (`leader`)."""
     page: int
     index: int
     style: str
     value: int
     dot: bool
+    leader: bool = False
 
 
 BRACKETED = re.compile(r"[（(]\s*([0-9０-９]{1,3})\s*[)）]")
@@ -1667,9 +1686,17 @@ def engine_a_figures(pd: PageData) -> list[Figure]:
     a_to_s = {j: k for k, j in enumerate(to_a) if j is not None}
     lines = lines_of(pd.text)
     out = []
+    on_line = False
     for k, gap in enumerate(a.gaps):
-        for match in BRACKETED.finditer(gap):
-            out.append(Figure(pd.scan, k, "bracket", figure_value(match.group(1)), False))
+        folded = pp.LEADER_READ.sub(pp.LEADER, gap)
+        for match in BRACKETED.finditer(folded):
+            lead_part = folded[:match.start()]
+            has_leader = (on_line and "\n" not in lead_part) or (pp.LEADER in lead_part.rsplit("\n", 1)[-1])
+            ends_line = ("\n" in folded[match.end():]) or (k == len(a.chars) and not folded[match.end():].strip())
+            out.append(Figure(pd.scan, k, "bracket", figure_value(match.group(1)), False,
+                              leader=bool(has_leader and ends_line)))
+        parts = folded.rsplit("\n", 1)
+        on_line = (pp.LEADER in parts[-1]) or (on_line and len(parts) == 1)
         if BRACKETED.search(gap):
             continue
         # A line's figure: after a line break in the gap, or opening the page.
@@ -1758,6 +1785,21 @@ def sequence_problem(figure: Mapping[str, Any], page: int, title: str, sequence:
         return None
     if after is not None and after.value == value + 1 and (before is None or before.value < value):
         return None
+    # A contents entry's bracketed page number at the end of a leader line
+    # rises by pages rather than by 1 (check_repair_rules): settled where at
+    # least one nearby leader figure stands in the sequence and the neighbour
+    # values are monotonically non-decreasing.
+    if not script_only and style == "bracket" and (figure.get("leader") or (own is not None and own.leader)):
+        before_l = next(
+            (f for f in reversed(sequence[:index]) if f.leader and abs(f.page - page) <= 10), None
+        ) if index is not None else None
+        after_l = next(
+            (f for f in sequence[index + 1:] if f.leader and abs(f.page - page) <= 10), None
+        ) if index is not None else None
+        if (before_l is not None or after_l is not None) and (
+            before_l is None or before_l.value <= value
+        ) and (after_l is None or value <= after_l.value):
+            return None
     if style == "heading":
         for text, number in contents.get(page, []):
             if number == value and rm.entry_match(pp.variant_fold(text), pp.variant_fold(title)) >= rm.CONTENTS_SIMILARITY:

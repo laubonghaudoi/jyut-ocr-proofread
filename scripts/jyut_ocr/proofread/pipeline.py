@@ -2686,8 +2686,9 @@ def _merge_punctuation(page: _PageState, merge: _MergeState) -> None:
             for kept in page.figures_kept:
                 figure_brackets.update({(kept["merged"], "（"): kept["figure"].count("（"),
                                         (kept["merged"], "）"): kept["figure"].count("）")})
+            keep_figures = getattr(page.arguments, "keep_arabic_numerals", False) and page.mode == "merge"
             per_block = brackets_by_block(merge.stream_a, merge.stream_b, merge.segments, merge.pieces, page.spans,
-                                          own=figure_brackets if merge.figure_rule else None)
+                                          own=figure_brackets if keep_figures else None)
             rule_brackets = per_block
             for index in merge.to_punctuate:
                 if index in per_block:
