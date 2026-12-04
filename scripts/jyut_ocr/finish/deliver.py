@@ -4,9 +4,13 @@
 The person asks 「幫我識別校對 X.pdf」 and reads the book where X.pdf is.
 Beside it go:
 - X-draft.md, the draft (build_draft.py);
-- X.md, the finished book (finish_book.py, its final.md);
+- X.md, the finished book (finish_book.py, its final.md with a
+  `<!-- scan N -->` where each PDF page starts: finish/final-scan.md);
 - X-doubts.md, the doubt list (finish_book.py, its doubts.md, where each
   `final.md` it names reads X.md);
+- X-folio.json, the printed page number of each PDF page the repair settled
+  (finish_book.py, finish/folio.json; scripts/jyut_ocr/finish/folio.py),
+  when it settled any;
 - X-圖/, the pictures of the book's figures (finish_book.py, its figures/;
   scripts/_figures.py), read from there by X.md's image lines and named by
   X-doubts.md.
@@ -56,7 +60,7 @@ RECORD_NAME = "delivered.json"
 LOCK_NAME = ".delivered.lock"
 MANIFEST_NAMES = ("page-manifest.json", "renders/page-manifest.json")
 KEPT = 20                                   # versions remembered per copy
-KINDS = ("draft", "final", "doubts")
+KINDS = ("draft", "final", "doubts", "folio")
 
 
 @dataclass
@@ -74,9 +78,10 @@ class Delivery:
 
 
 def copy_name(pdf: Path, kind: str) -> str:
-    """X-draft.md, X.md, X-doubts.md for X.pdf."""
+    """X-draft.md, X.md, X-doubts.md, X-folio.json for X.pdf."""
     stem = pdf.name[:-4] if pdf.name.lower().endswith(".pdf") else pdf.stem
-    return {"draft": f"{stem}-draft.md", "final": f"{stem}.md", "doubts": f"{stem}-doubts.md"}[kind]
+    return {"draft": f"{stem}-draft.md", "final": f"{stem}.md", "doubts": f"{stem}-doubts.md",
+            "folio": f"{stem}-folio.json"}[kind]
 
 
 def figures_folder(pdf: Path) -> Path:
@@ -271,7 +276,17 @@ def deliver_figures(book: Path, pictures: Sequence[Path], manifest: Path | None 
         return Delivery("figures", folder, False, f"{folder} could not be written ({type(error).__name__}: {error})")
 
 
-def doubts_for_copy(text: str, pdf_final_name: str) -> str:
+FINAL_LINE_RE = re.compile(r"final\.md 第 (\d+) 行")
+
+
+def doubts_for_copy(text: str, pdf_final_name: str, line_map: Sequence[int] | None = None) -> str:
     """doubts.md as its copy beside the PDF reads: the book it lists doubts of
-    is X.md there, not final.md."""
+    is X.md there, not final.md, and a line of final.md it names is that
+    line's number in X.md (LINE_MAP, when X.md holds page marks on lines of
+    their own)."""
+    if line_map:
+        def moved(match: re.Match[str]) -> str:
+            number = int(match.group(1))
+            return f"final.md 第 {line_map[number - 1] if 0 < number <= len(line_map) else number} 行"
+        text = FINAL_LINE_RE.sub(moved, text)
     return text.replace("final.md", pdf_final_name)

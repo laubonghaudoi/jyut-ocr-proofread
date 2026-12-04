@@ -85,6 +85,8 @@ import offline  # noqa: E402,F401  (private stores, closed endpoint)
 import repair_fixture as fx  # noqa: E402
 import proofread_pages as pp  # noqa: E402
 import finish_book  # noqa: E402
+from jyut_ocr.core import ocr_markdown as om  # noqa: E402
+from jyut_ocr.finish import deliver as _deliver  # noqa: E402
 
 FINISH = ROOT / "scripts" / "finish_book.py"
 WAIT = ROOT / "scripts" / "wait_for_run.py"
@@ -641,26 +643,48 @@ def delivery_checks(tmp: Path) -> None:
     (book / "page-manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     code, lines = finish(book, deliver=True)
     final, doubts = shelf / "海港 年報.md", shelf / "海港 年報-doubts.md"
-    check(code == 0 and final.is_file() and final.read_bytes() == (book / "final.md").read_bytes(),
-          f"final.md copied beside the PDF as X.md ({code}, {sorted(p.name for p in shelf.iterdir())})")
+    scan = book / "finish" / finish_book.SCAN_FINAL
+    copied = final.read_text(encoding="utf-8") if final.is_file() else ""
+    check(code == 0 and scan.is_file() and final.read_bytes() == scan.read_bytes()
+          and om.strip_scan_marks(copied) == (book / "final.md").read_text(encoding="utf-8")
+          and om.SCAN_MARK_RE.search(copied) is not None and not om.scan_mark_problems(copied),
+          f"final.md copied beside the PDF as X.md, with a <!-- scan N --> where each page starts "
+          f"({code}, {sorted(p.name for p in shelf.iterdir())})")
+    check(report(book)["steps"]["finalize"].get("scanMarks") == len(om.SCAN_MARK_RE.findall(copied)),
+          f"the report counts the page marks ({report(book)['steps']['finalize'].get('scanMarks')})")
     own = (book / "doubts.md").read_text(encoding="utf-8")
-    check(doubts.is_file() and doubts.read_text(encoding="utf-8") == own.replace("final.md", final.name)
+    check(doubts.is_file()
+          and doubts.read_text(encoding="utf-8")
+          == _deliver.doubts_for_copy(own, final.name, om.scan_mark_line_map(copied))
           and "final.md" in own and "final.md" not in doubts.read_text(encoding="utf-8"),
           "doubts.md copied as X-doubts.md, its final.md reading X.md")
-    check(lines[3:] == [f"final.md beside the PDF: {final}", f"doubts.md beside the PDF: {doubts}"]
+    folio = shelf / "海港 年報-folio.json"
+    folios = json.loads(folio.read_text(encoding="utf-8")) if folio.is_file() else {}
+    check(folio.read_bytes() == (book / "finish" / finish_book.FOLIO_NAME).read_bytes()
+          and folios.get("schema") == "jyut-ocr-folio/1" and folios.get("pdf_sha256") == pp.sha256_file(pdf)
+          and folios.get("runs") and report(book)["steps"]["finalize"].get("folioPages")
+          == sum(run["scans"][1] - run["scans"][0] + 1 for run in folios["runs"]),
+          f"the printed page numbers the repair settled copied beside the PDF as X-folio.json ({folios.get('runs')})")
+    check(lines[3:] == [f"final.md beside the PDF: {final}", f"doubts.md beside the PDF: {doubts}",
+                        f"folio.json beside the PDF: {folio}"]
           and "WARNING" not in lines[0], f"the lines name the copies, no WARNING ({lines})")
-    check(sorted(p.name for p in shelf.iterdir()) == sorted([pdf.name, final.name, doubts.name]),
+    check(sorted(p.name for p in shelf.iterdir()) == sorted([pdf.name, final.name, doubts.name, folio.name]),
           "nothing else beside the PDF")
     import wait_for_run
-    check(wait_for_run.beside_pdf(book) == f"; beside the PDF: {final}, {doubts}",
+    check(wait_for_run.beside_pdf(book) == f"; beside the PDF: {final}, {doubts}, {folio}",
           f"the wait's DONE line names the copies ({wait_for_run.beside_pdf(book)!r})")
+    code, lines = finish(book, "--no-scan-marks", deliver=True)
+    check(code == 0 and final.read_bytes() == (book / "final.md").read_bytes() and not scan.exists()
+          and not list(shelf.glob("*.edited-*")),
+          f"--no-scan-marks: X.md is final.md itself, its own copy replaced, nothing kept aside ({lines[:1]})")
     code, lines = finish(book, deliver=True)
-    check(code == 0 and "WARNING" not in lines[0] and not list(shelf.glob("*.edited-*")),
+    check(code == 0 and "WARNING" not in lines[0] and not list(shelf.glob("*.edited-*"))
+          and final.read_bytes() == scan.read_bytes(),
           f"run again: its own copies replaced, nothing kept aside ({lines[:1]})")
     pdf.rename(shelf / "renamed.pdf")
     code, lines = finish(book, deliver=True)
     log = (book / "finish" / finish_book.LOG_NAME).read_text(encoding="utf-8")
-    check(code == 0 and "2 WARNING line(s)" in lines[0] and len(lines) == 3
+    check(code == 0 and "3 WARNING line(s)" in lines[0] and len(lines) == 3
           and "final.md not copied beside the PDF: the PDF is no longer at" in log,
           f"the PDF moved: DONE with a WARNING per copy, the book's own files stand ({lines[:1]})")
 

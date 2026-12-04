@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -24,6 +24,8 @@ from jyut_ocr.core.ocr_markdown import (
     LIST_ITEM_RE,
     MarkerBoundary,
     PAGE_MARKER_CANDIDATE_RE,
+    SCAN_MARK_CANDIDATE_RE,
+    SCAN_MARK_RE,
     file_sha256,
     find_page_markers,
     is_blank,
@@ -37,7 +39,10 @@ from jyut_ocr.core.ocr_markdown import (
     parse_page_spec,
     paths_refer_to_same_file,
     parse_boundary_manifest,
+    scan_mark_line_map,
+    scan_mark_problems,
     split_lines,
+    strip_scan_marks,
 )
 from jyut_ocr.core.tables import (
     HTML_TABLE_OPEN_RE,
@@ -1373,12 +1378,44 @@ def audit_text(
     allowed_loose_list_break_lines: frozenset[int] = frozenset(),
     relocate_footnotes: bool = False,
 ) -> AuditResult:
-    """Audit Markdown text without relying on Git tracking state."""
+    """Audit Markdown text without relying on Git tracking state.
+
+    A final text that holds ``<!-- scan N -->`` page marks (the delivered
+    X.md) has the marks themselves checked (scan_mark_problems: errors
+    ``scan-mark``) and the rest audited without them, each issue on the line
+    of TEXT it stands on; ALLOWED_LOOSE_LIST_BREAK_LINES and SOURCE_EXCEPTIONS
+    then name lines of the text without the marks."""
 
     if mode not in {"auto", "annotated", "final"}:
         raise ValueError(f"unknown mode: {mode}")
     if duplicate_min_characters < 1:
         raise ValueError("duplicate paragraph minimum must be at least 1")
+    if mode != "annotated" and SCAN_MARK_CANDIDATE_RE.search(text) and not find_page_markers(split_lines(text))[0]:
+        scan_issues = []
+        for problem in scan_mark_problems(text):
+            where = re.match(r"line (\d+): (.*)", problem)
+            scan_issues.append(Issue("error", "scan-mark", int(where.group(1)) if where else None,
+                                     where.group(2) if where else problem))
+        line_map = scan_mark_line_map(text)
+        result = audit_text(
+            strip_scan_marks(text),
+            mode=mode,
+            expected_count=expected_count,
+            skip_pages=skip_pages,
+            duplicate_min_characters=duplicate_min_characters,
+            boundary_contract=boundary_contract,
+            notation_policy=notation_policy,
+            source_exceptions=source_exceptions,
+            allowed_loose_list_break_lines=allowed_loose_list_break_lines,
+            relocate_footnotes=relocate_footnotes,
+        )
+        moved = [
+            replace(issue, line=line_map[issue.line - 1])
+            if issue.line is not None and 0 < issue.line <= len(line_map)
+            else issue
+            for issue in result.issues
+        ]
+        return replace(result, issues=tuple(scan_issues + moved))
 
     lines = split_lines(text)
     verified_break_lines = set(allowed_loose_list_break_lines)
@@ -1897,7 +1934,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         relocate_footnotes=args.relocate_footnotes,
                     )
                 )
-                if rebuilt != text:
+                if rebuilt != (strip_scan_marks(text) if SCAN_MARK_RE.search(text) else text):
                     structured_proof_issues.append(
                         Issue(
                             "error",

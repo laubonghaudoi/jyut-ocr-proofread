@@ -15,6 +15,7 @@
 - [註腳](#註腳)
 - [修書（repair_book.py）](#修書repair_bookpy)
 - [一個 command 做完（finish_book.py）](#一個-command-做完finish_bookpy)
+- [頁碼標記](#頁碼標記)
 - [清走工作檔（clean_book.py）](#清走工作檔clean_bookpy)
 - [幾個 PDF 一齊做（ocr_batch.py）](#幾個-pdf-一齊做ocr_batchpy)
 - [圖：淨係留圖片（--extract-figures）](#圖淨係留圖片--extract-figures)
@@ -30,7 +31,7 @@
 
 `BOOK` 入面：`renders/`、`page-manifest.json`、`survey-report.json`（`survey_pdf.py`）；`ocr-hunyuan/`（引擎 B）、`ocr-paddle/`（引擎 A）、`reports/`（runner 嘅 run report 同 `ocr-times.json`）；`book-profile.json`；`packets/`（A 套嘅題目同 `answers.jsonl`）；`proofread/`（逐頁封存稿）；`assembled/`、`repaired/`、`finish/`、`final.md`、`doubts.md`（`finish_book.py`）。
 
-**用戶睇嘅係 PDF 隔籬嗰幾份，流程自動抄過去**：`X.pdf` 嘅草稿叫 `X-draft.md`、定稿叫 `X.md`、疑問清單叫 `X-doubts.md`，有抽圖就有 `X-圖/`。`build_draft.py` 同 `finish_book.py` 由 page manifest 記住嘅 `source_pdf`（連 SHA-256）搵 PDF，自己抄，唔使 agent 抄：
+**用戶睇嘅係 PDF 隔籬嗰幾份，流程自動抄過去**：`X.pdf` 嘅草稿叫 `X-draft.md`、定稿叫 `X.md`（每個 PDF 頁開頭有 `<!-- scan N -->`，見〈頁碼標記〉）、疑問清單叫 `X-doubts.md`，修書定到印刷頁碼就有 `X-folio.json`，有抽圖就有 `X-圖/`。`build_draft.py` 同 `finish_book.py` 由 page manifest 記住嘅 `source_pdf`（連 SHA-256）搵 PDF，自己抄，唔使 agent 抄：
 
 - PDF 隔籬已經有同名檔、但唔係流程寫過嘅，唔蓋、唔抄，淨係講一句；
 - 抄過去之後用戶改過嘅，再抄之前舊嗰份搬去 `X.edited-<時間>.md`（`X-draft`、`X-doubts` 一樣）；
@@ -153,13 +154,48 @@ Phase 3 封晒全書之後，`finish_book.py BOOK` 一條命令做五步，每�
 
 1. **拼書**：manifest 要嘅每頁都要封好（`complete`、封條完整、對住 manifest 嘅 render），未封 exit 3；封條壞咗、manifest 冇嘅封存頁、或者有完整性 v2 紀錄但驗唔過，exit 2。喺 `.assembled.partial/` 砌好、驗過先改名做 `assembled/`；對唔上而家封存頁嘅舊 `assembled/` 搬去 `assembled.stale-<時間>/`，唔刪。任何輸入喺 `assembled/` 入面就 exit 2。
 2. **修書**：`repair_book.py BOOK --output BOOK/repaired`（單引擎跳過）。
-3. **定稿**：照修書寫嘅 `boundaries.json` 移除 page marker，寫 `BOOK/final.md`，再跑 final audit（`audit_ocr_markdown.py --mode final`）。Audit 嘅錯誤係疑點（`final-audit`），唔係失敗：兩條路線都照交付，RESULT 行數住幾多個。
+3. **定稿**：照修書寫嘅 `boundaries.json` 移除 page marker，寫 `BOOK/final.md`，再跑 final audit（`audit_ocr_markdown.py --mode final`）。Audit 嘅錯誤係疑點（`final-audit`），唔係失敗：兩條路線都照交付，RESULT 行數住幾多個。同一份輸入再轉一次，喺每個 PDF 頁開頭留 `<!-- scan N -->`，寫 `finish/final-scan.md`（交付做 `X.md`）；修書嘅 book model 定到印刷頁碼就寫 `finish/folio.json`（交付做 `X-folio.json`）。兩樣都見〈頁碼標記〉。
 4. **疑問清單**：`BOOK/doubts.md` 按類同頁列晒定唔到嘅嘢：要查資料嘅專名、phase 3 同修書嘅疑點、修書之後仲有嘅計數、final audit 嘅錯誤；最可能要改字嘅排先。每類頭十項展開，其餘摺埋；書眉嘅雜訊摺喺最尾。`finish/doubts.json` 有齊每項。
 5. **清走**：PDF 隔籬嘅檔抄好之後，跑 `clean_book.py` 嘅預設清理（render 留低）。單引擎、`--keep-work`、`--no-deliver` 或者抄唔到就唔清。
 
 `final.md` 同 `doubts.md` 寫咗就係用戶嘅：再跑嗰陣，佢哋唔係上次寫嗰份（用戶改過、剔過），就搬去 `final.edited-<時間>.md`／`doubts.edited-<時間>.md`，唔蓋，RESULT 行講明。同一本書一次淨跑一個 `finish_book.py`：第二個喺寫任何嘢之前就 exit 2；收到 SIGTERM／SIGINT 即刻 exit 4，做咗嘅唔會冇。Exit：`0` 做完；`1` 一步驗唔過（log 喺 `finish/finish-book.log`），再跑都係咁；`2` 參數或者輸入錯；`3` 有頁未封；`4` 俾人停咗。
 
 Stdout 淨係一行 `[finish] RESULT exit=N ...` 加檔案路徑；每步輸出、`[finish] step K of 5` 行同 `WARNING` 行喺 `BOOK/finish/finish-book.log`。`WARNING` 係要轉告用戶嘅嘢（抄唔到、改過嘅檔搬咗去邊、清理停咗）。
+
+## 頁碼標記
+
+**點解**：`final.md` 剝走晒 page marker，交付之後冇人知道一句喺 PDF 第幾頁；之後按字數比例估頁，誤差中位數有 5 頁（實測：157 本、3,850 個疑點錨點，±3 頁內只有 37.6%）。工作稿嘅 `<!-- page_NNN -->` 本身逐頁準確，所以定稿時將佢轉成交付稿入面嘅頁碼標記，而唔係丟咗。印刷頁碼係原件嘅屬性，另外放，唔入正文。
+
+**標記**：`<!-- scan N -->`，N＝PDF 頁序（由 1 起，同 `page_NNN` 同一個數），坐喺第 N 頁開始嘅位：標記之後嘅字屬於第 N 頁。全書每頁一個，由 1 升到最後一頁，冇字嘅頁（`marker_expected: false`、空白頁、重複掃描）都有，同下一頁嘅標記並排；最後幾頁冇字就放全書最尾。`finish/final-scan.md` 剝走所有標記之後，同 `final.md` 逐 byte 一樣（`strip_scan_marks`），對唔上就唔交付標記版，`WARNING` 講原因。
+
+**擺位**：標記永遠唔開一行（行首嘅 `<!--` 係 HTML block，會將段落、表格、列表切開），貼喺上一頁最後一個字之後：
+
+| 頁界 | 標記擺位 |
+|---|---|
+| `start` | 全書開頭單獨一行 |
+| `join`、`list-cont` | 準確斷位，夾喺兩頁嘅字中間 |
+| `paragraph`、`structural`、`list-new` | 上一頁最後一行行尾（列表項、頁底註入面都得） |
+| `table-cont` | 上一頁最後一行表格最後一格入面（收尾 `\|` 之前；HTML 表喺 `</td>` 之前） |
+
+ATX 標題放喺收尾 `#` 之前，硬換行放喺行尾兩個空格或者 `\` 之前。上一行冇行內內容（code fence、分隔線、setext 底線）先另起一行，放喺嗰行之後。`join` 帶走嘅頁底註接喺段尾，即係落咗下一頁嘅標記之後；`--relocate-footnotes` 搬走嘅註定義唔帶標記，標記留喺正文。
+
+**檢查**：`audit_ocr_markdown.py --mode final` 遇到帶標記嘅檔，先查標記（`scan-mark` 錯誤：唔成形、喺 code fence 入面、開咗一行有字嘅行、單獨一行切開段落、唔係升序），其餘照剝走標記之後嘅字查，行號照帶標記嘅檔講。`X-doubts.md` 講 `final.md 第 N 行` 嘅位，抄過去時換成 `X.md` 嘅行號。
+
+**改字同搜字**：標記係流程寫嘅，唔好手加、手刪、手搬；改字時保持佢喺原位。搵字時標記可能夾喺一個詞中間，要當佢唔存在（例如先 `strip_scan_marks`，或者搜尋式容許中間有 `<!-- scan N -->`）。
+
+**印刷頁碼 `X-folio.json`**（`scripts/jyut_ocr/finish/folio.py`）：修書由書眉旁嘅頁碼讀數擬合每個 run 嘅頁差（book model M-4）；呢份檔將佢定到嘅頁碼留低，以 PDF 嘅 SHA-256 同頁數做鍵，改正文唔會郁佢：
+
+```json
+{"schema": "jyut-ocr-folio/1", "pdf_sha256": "…", "pdf_pages": 412, "status": "machine",
+ "runs": [{"scans": [13, 212], "first": 1}],
+ "pages": {"13": {"folio": 1, "basis": "read", "read": [1]}, "14": {"folio": 2, "basis": "fitted"},
+           "120": {"folio": null, "candidates": [107, 108]}},
+ "jumps": [{"kind": "leaves-missing", "…": "…"}]}
+```
+
+`runs` 每段連續 scan 嘅頁碼逐頁加一：scan s 印 `first + (s − scans[0])`。`basis` 分頁面讀到（`read`）同按前後推算（`fitted`）；定唔到嘅頁冇頁碼，`candidates` 列可能值。`status: machine` 即係冇人對過頁圖，引用前要開頁圖核。修書冇定到任何頁碼（單引擎、冇書眉頁碼嘅書）就冇呢個檔。
+
+**開關**：`finish_book.py --no-scan-marks` 交冇標記嘅 `X.md`（即係 `final.md`）；`finalize_page_markers.py --scan-marks`（加 `--expected-count`，冇 marker 嘅頁連 `--skip-pages`）喺人手 structured workflow 寫帶標記嘅定稿。
 
 ## 清走工作檔（clean_book.py）
 

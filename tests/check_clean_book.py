@@ -528,6 +528,7 @@ def all_checks(tmp: Path) -> None:
     code, lines = run(book, "--all")
     check(code == 0 and result_ok(lines, 0) and not book.exists() and not (shelf / f"{STEM}-draft.md").exists()
           and sorted(p.name for p in shelf.iterdir()) == sorted([PDF_NAME, f"{STEM}.md", f"{STEM}-doubts.md",
+                                                                 f"{STEM}-folio.json",
                                                                  f"{STEM}.edited-20260101T000000.md"])
           and f"freed {clean_book.mb(whole)}" in lines[-1],
           f"--all: the folder and the unedited draft copy gone, nothing else beside the PDF touched ({lines[-1][:160]})")

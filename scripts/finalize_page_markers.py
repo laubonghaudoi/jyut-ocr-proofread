@@ -10,6 +10,7 @@ import sys
 from typing import Sequence
 
 from jyut_ocr.core.ocr_markdown import (
+    SCAN_MARK_RE,
     apply_boundary_contract,
     boundary_contract_problems,
     find_page_markers,
@@ -83,6 +84,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--scan-marks",
+        action="store_true",
+        help=(
+            "turn each page marker into a <!-- scan N --> where its page starts "
+            "instead of removing it (references/long-book-workflow.md 〈頁碼標記〉); "
+            "with --expected-count, pages without a marker get theirs too"
+        ),
+    )
+    parser.add_argument(
         "--summary-only",
         action="store_true",
         help="suppress per-marker context while retaining errors and summaries",
@@ -143,6 +153,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
 
+    scan_pages = (
+        range(1, args.expected_count + 1)
+        if args.scan_marks and args.expected_count is not None
+        else None
+    )
     labels = Counter()
     for marker in markers:
         previous, following = marker_context(lines, marker)
@@ -175,7 +190,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         result = apply_boundary_contract(
-            source, boundary_contract, relocate_footnotes=args.relocate_footnotes
+            source,
+            boundary_contract,
+            relocate_footnotes=args.relocate_footnotes,
+            scan_marks=args.scan_marks,
+            scan_pages=scan_pages,
         )
         counts = " ".join(
             f"{label}={labels.get(label, 0)}"
@@ -198,9 +217,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     assert boundary_contract is not None
-    result = apply_boundary_contract(
-        source, boundary_contract, relocate_footnotes=args.relocate_footnotes
-    )
+    try:
+        result = apply_boundary_contract(
+            source,
+            boundary_contract,
+            relocate_footnotes=args.relocate_footnotes,
+            scan_marks=args.scan_marks,
+            scan_pages=scan_pages,
+        )
+    except ValueError as error:
+        print(f"ERROR {args.target}: {error}", file=sys.stderr)
+        return 1
     counts = " ".join(
         f"{label}={labels.get(label, 0)}"
         for label in (
@@ -220,9 +247,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, UnicodeError) as error:
         print(f"ERROR {destination}: {error}", file=sys.stderr)
         return 1
-    print(
-        f"WROTE {destination}: removed {len(markers)} page marker(s); {counts}"
+    done = "turned" if args.scan_marks else "removed"
+    marks = (
+        f" into {len(SCAN_MARK_RE.findall(result))} scan mark(s)" if args.scan_marks else ""
     )
+    print(f"WROTE {destination}: {done} {len(markers)} page marker(s){marks}; {counts}")
     return 0
 
 

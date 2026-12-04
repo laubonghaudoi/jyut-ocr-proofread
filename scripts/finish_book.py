@@ -180,6 +180,8 @@ sys.path.insert(0, str(HERE))
 from jyut_ocr.finish import deliver as _deliver  # noqa: E402
 from jyut_ocr.finish import figures as _figures  # noqa: E402
 from jyut_ocr.finish import footnotes as _footnotes  # noqa: E402
+from jyut_ocr.finish import folio as _folio  # noqa: E402
+from jyut_ocr.core.ocr_markdown import SCAN_MARK_RE  # noqa: E402
 
 EXIT_DONE, EXIT_FAILED, EXIT_USAGE, EXIT_NOT_READY, EXIT_STOPPED = 0, 1, 2, 3, 4
 STATE = {EXIT_DONE: "DONE", EXIT_FAILED: "FAILED", EXIT_USAGE: "FAILED", EXIT_NOT_READY: "NOT READY",
@@ -199,6 +201,8 @@ CLEANED_NAME = "cleaned.json"              # clean_book.py's record of the fifth
 FIGURES_JSON = "figures.json"              # finish/: the figures kept as pictures (scripts/_figures.py)
 FIGURES_SOURCE = "combined-figures.md"     # finish/: the repaired book with their image lines and footnotes
 FOOTNOTES_JSON = "footnotes.json"          # finish/: the footnotes written, the pages left as printed (_footnotes.py)
+SCAN_FINAL = "final-scan.md"               # finish/: final.md with a <!-- scan N --> where each PDF page starts, delivered as X.md
+FOLIO_NAME = "folio.json"                  # finish/: each PDF page's printed page number (scripts/jyut_ocr/finish/folio.py), as X-folio.json
 # The repair's B4 mark of an unpaired note at a line's start (_repair_brackets.UNPAIRED_HEAD),
 # written a blockquote in final.md.
 UNPAIRED_NOTE_LINE = re.compile(r"(?m)^( {0,3})\[\^unpaired-\d+-\d+\]: ")
@@ -256,6 +260,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--relocate-footnotes", action="store_true",
                         help="relocate footnote definitions immediately after the block holding their call when "
                              "removing page markers (default: keep definitions in place at the page/section foot)")
+    parser.add_argument("--no-scan-marks", action="store_true",
+                        help="deliver X.md without its <!-- scan N --> page marks (default: final.md's text with a mark "
+                             "where each PDF page starts, finish/final-scan.md; references/long-book-workflow.md "
+                             "〈頁碼標記〉)")
     parser.add_argument("--no-deliver", action="store_true",
                         help="do not copy final.md and doubts.md beside the book's PDF as X.md and X-doubts.md "
                              "(scripts/jyut_ocr/finish/deliver.py: the PDF the page manifest names; a file there the pipeline did "
@@ -979,7 +987,26 @@ def finalize(book: Path, sealed: Sealed, inputs: Inputs, arguments: argparse.Nam
     except (OSError, ValueError, KeyError, TypeError):
         errors = None
         log.warning(f"the final audit wrote no report (exit {code})")
-    return {"status": "written" if changed else "unchanged", "characters": len(text), "auditErrors": errors,
+    scan = book / FINISH_DIR / SCAN_FINAL
+    if getattr(arguments, "no_scan_marks", False):
+        scan.unlink(missing_ok=True)
+        marks: dict[str, Any] = {"scanMarks": 0, "scanMarksWhy": "--no-scan-marks"}
+    else:
+        marked, why = scan_marked(source, manifest, relocate_fn, sorted(sealed.marker), text)
+        if marked is None:
+            scan.unlink(missing_ok=True)
+            log.warning(f"X.md goes without page marks: {why}")
+            marks = {"scanMarks": 0, "scanMarksWhy": why}
+        else:
+            _write_if_changed(scan, marked)
+            marks = {"scanMarks": len(SCAN_MARK_RE.findall(marked))}
+    folios = folio_table(book, inputs, len(sealed.marker))
+    if folios is None:
+        (finish / FOLIO_NAME).unlink(missing_ok=True)
+    else:
+        _write_if_changed(finish / FOLIO_NAME, json.dumps(folios, ensure_ascii=False, indent=1) + "\n")
+    marks["folioPages"] = 0 if folios is None else sum(run["scans"][1] - run["scans"][0] + 1 for run in folios["runs"])
+    return {"status": "written" if changed else "unchanged", "characters": len(text), "auditErrors": errors, **marks,
             "auditExit": code, "figures": len(figures), "pictures": len(pictures), "footnotes": notes["footnotes"],
             "footnotesRelabelled": notes["relabelled"], "footnotesAcrossPages": len(notes["crossPage"]),
             "notePagesLeft": len(notes["left"]), "unpairedNotes": unpaired,
@@ -987,6 +1014,62 @@ def finalize(book: Path, sealed: Sealed, inputs: Inputs, arguments: argparse.Nam
             "renumberFootnotes": renumber_fn,
             "relocateFootnotes": relocate_fn,
             **({"keptAs": edited} if edited else {})}
+
+
+def scan_marked(source: Path, manifest: Path, relocate: bool, pages: list[int],
+                final: str) -> tuple[str | None, str | None]:
+    """FINAL (final.md's text) with a <!-- scan N --> where each of PAGES (every
+    scan of the page manifest) starts, made from the same annotated SOURCE and
+    boundary MANIFEST, or None and why.  Removing the marks must give FINAL
+    byte for byte, and the marks must pass scan_mark_problems."""
+    from jyut_ocr.core.ocr_markdown import (apply_boundary_contract, load_boundary_manifest, scan_mark_problems,
+                                            strip_scan_marks)
+    try:
+        marked = apply_boundary_contract(source.read_bytes().decode("utf-8"), load_boundary_manifest(manifest),
+                                         relocate_footnotes=relocate, scan_marks=True, scan_pages=pages)
+    except (OSError, UnicodeError, ValueError) as error:
+        return None, f"the page marks could not be placed ({_clip(str(error), 160)})"
+    marked = UNPAIRED_NOTE_LINE.sub(r"\1> ", marked)
+    if strip_scan_marks(marked) != final:
+        return None, "removing the page marks would not give final.md back"
+    problems = scan_mark_problems(marked, pages)
+    if problems:
+        return None, f"the page marks fail their check ({_clip(problems[0], 160)})"
+    return marked, None
+
+
+def folio_table(book: Path, inputs: "Inputs", pdf_pages: int) -> dict[str, Any] | None:
+    """The printed page numbers the repair's book model settled, keyed by the
+    page manifest's PDF (scripts/jyut_ocr/finish/folio.py), or None (no
+    model: single engine; or no folio settled)."""
+    if inputs.single_engine:
+        return None
+    try:
+        model = json.loads((book / REPAIRED / "book-model.json").read_text(encoding="utf-8"))
+        manifest = json.loads(Path(inputs.page_manifest).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return None
+    if not isinstance(model, dict):
+        return None
+    sha = manifest.get("source_sha256") if isinstance(manifest, dict) else None
+    return _folio.table(model, sha if isinstance(sha, str) else None, pdf_pages)
+
+
+def final_copy(book: Path) -> tuple[str, list[int] | None]:
+    """The text that goes beside the PDF as X.md (before its image lines are
+    pointed at X-圖/): finish/final-scan.md when removing its page marks gives
+    final.md as it is now, else final.md itself (marks off, or final.md
+    edited since); with the line of the copy that each final.md line became,
+    when the copy holds the marks."""
+    from jyut_ocr.core.ocr_markdown import scan_mark_line_map, strip_scan_marks
+    final = (book / FINAL).read_bytes().decode("utf-8")
+    try:
+        marked = (book / FINISH_DIR / SCAN_FINAL).read_bytes().decode("utf-8")
+    except (OSError, UnicodeError):
+        return final, None
+    if strip_scan_marks(marked) != final:
+        return final, None
+    return marked, scan_mark_line_map(marked)
 
 
 def _replace_if_changed(source: Path, target: Path) -> bool:
@@ -1856,18 +1939,24 @@ def deliver_beside_pdf(book: Path, inputs: Inputs, report: dict[str, Any], log: 
     each picture read from X-圖/.  A copy that cannot be written is a WARNING
     line (the agent passes it on) and never a failure: the book's own files
     stand.  Returns the lines for stdout and whether every copy was written."""
-    final = (book / FINAL).read_bytes().decode("utf-8")
+    final, line_map = final_copy(book)
+    if line_map is None and (book / FINISH_DIR / SCAN_FINAL).is_file():
+        log.warning(f"{FINAL} changed after finish/{SCAN_FINAL} was made: the copy beside the PDF goes without page marks")
     doubts = (book / DOUBTS).read_bytes().decode("utf-8")
     pdf, _why = _deliver.source_pdf(book, inputs.page_manifest)
     if pdf is not None:
         final = _deliver.figures_for_copy(final, pdf)
-        doubts = _deliver.doubts_for_copy(_deliver.figures_for_copy(doubts, pdf), _deliver.copy_name(pdf, "final"))
+        doubts = _deliver.doubts_for_copy(_deliver.figures_for_copy(doubts, pdf), _deliver.copy_name(pdf, "final"),
+                                          line_map)
     pictures = [] if inputs.single_engine else _figures.pictures(book / _figures.FOLDER)
     # Always: a picture of an earlier delivery the book no longer has goes.
     figures = _deliver.deliver_figures(book, pictures, inputs.page_manifest)
     copies = ([figures] if pictures else []) + [
         _deliver.deliver(book, "final", final.encode("utf-8"), inputs.page_manifest),
         _deliver.deliver(book, "doubts", doubts.encode("utf-8"), inputs.page_manifest)]
+    folios = book / FINISH_DIR / FOLIO_NAME
+    if folios.is_file():
+        copies.append(_deliver.deliver(book, "folio", folios.read_bytes(), inputs.page_manifest))
     report["delivered"] = [{"kind": c.kind, "path": str(c.path) if c.path else None, "written": c.written,
                             **({"pictures": len(pictures)} if c.kind == "figures" else {}),
                             **({"reason": c.reason} if c.reason else {}), **({"keptAs": c.kept_as} if c.kept_as else {})}
@@ -1883,7 +1972,7 @@ def deliver_beside_pdf(book: Path, inputs: Inputs, report: dict[str, Any], log: 
             else:
                 log.warning(f"the figures' pictures were {copy.line()}")
             continue
-        name = FINAL if copy.kind == "final" else DOUBTS
+        name = {"final": FINAL, "doubts": DOUBTS, "folio": FOLIO_NAME}[copy.kind]
         if copy.written:
             lines.append(f"{name} beside the PDF: {copy.path}")
             log.line(f"delivered {name} as {copy.path}")

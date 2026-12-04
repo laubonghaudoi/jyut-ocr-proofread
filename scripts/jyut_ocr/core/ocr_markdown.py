@@ -37,6 +37,14 @@ BOUNDARY_LABELS = frozenset(
 THEMATIC_BREAK_RE = re.compile(r" {0,3}(?:[-*_][ \t]*){3,}")
 FOOTNOTE_HEAD_RE = re.compile(r" {0,3}\[\^(?P<label>[^\]\s]+)\]:")
 FOOTNOTE_CALL_RE = re.compile(r"\[\^(?P<label>[^\]\s]+)\]")
+# The delivered text's page marks (references/long-book-workflow.md, 〈頁碼標記〉):
+# one comment per PDF page, numbered from 1, sitting where that page starts.
+SCAN_MARK_RE = re.compile(r"<!-- scan (?P<page>[1-9]\d*) -->")
+SCAN_MARK_LINE_RE = re.compile(r"[ \t]*(?:<!-- scan [1-9]\d* -->)+[ \t]*")
+SCAN_MARK_CANDIDATE_RE = re.compile(r"<!--\s*scan\b", re.IGNORECASE)
+_SETEXT_UNDERLINE_RE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
+_CLOSING_HASHES_RE = re.compile(r"[ \t]+#+[ \t]*$")
+_HTML_CELL_END_RE = re.compile(r"</t[dh]\s*>", re.IGNORECASE)
 
 
 class _JsonObject(list[tuple[str, object]]):
@@ -808,17 +816,126 @@ def boundary_contract_problems(
     return problems
 
 
+def scan_mark(page: int) -> str:
+    """The delivered text's mark for PDF page PAGE (1-based)."""
+
+    return f"<!-- scan {page} -->"
+
+
+def _fenced_lines(lines: Sequence[str]) -> frozenset[int]:
+    """Indices of the lines inside a fenced code block, the fences included."""
+
+    inside: set[int] = set()
+    fence: str | None = None
+    for index, line in enumerate(lines):
+        match = FENCE_RE.match(line_body(line))
+        if fence is None:
+            if match:
+                fence = match.group(1)
+                inside.add(index)
+            continue
+        inside.add(index)
+        if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+            fence = None
+    return frozenset(inside)
+
+
+def scan_mark_column(body: str, *, fenced: bool = False) -> int | None:
+    """Where page marks can sit inside BODY's last inline content, or None.
+
+    A mark never opens a line (a comment there is an HTML block that ends a
+    paragraph, a table or a list), so it goes inside the line's last inline
+    content: before a table row's closing pipe or an HTML cell's closing tag,
+    before an ATX heading's closing hashes, and before a hard line break's
+    trailing spaces or backslash.  Fences, thematic breaks and setext
+    underlines hold no inline content: None.
+    """
+
+    core = body.rstrip(" \t")
+    if fenced or not core or FENCE_RE.match(body) or THEMATIC_BREAK_RE.fullmatch(body):
+        return None
+    if _SETEXT_UNDERLINE_RE.fullmatch(body) or PAGE_MARKER_RE.fullmatch(body):
+        return None
+    if is_table_row(body):
+        if core.endswith("|") and not core.endswith("\\|"):
+            end = len(core) - 1
+            while end > 0 and core[end - 1] in " \t":
+                end -= 1
+            return end
+        return len(core)
+    cells = list(_HTML_CELL_END_RE.finditer(core))
+    if cells:
+        return cells[-1].start()
+    heading = ATX_HEADING_CAPTURE_RE.match(core)
+    if HEADING_RE.match(core):
+        if heading is None or not heading.group("text").strip():
+            return None
+        closing = _CLOSING_HASHES_RE.search(core)
+        if closing is not None and closing.start() > heading.start("text"):
+            return closing.start()
+        return len(core)
+    if core.endswith("\\") and not core.endswith("\\\\"):
+        return len(core) - 1
+    return len(core)
+
+
+def _place_marks(lines: list[str], target: int, marks: str, *, fenced: bool, force: bool) -> bool:
+    """Put MARKS inside line TARGET; False when it has no inline place and FORCE is off."""
+
+    body = line_body(lines[target])
+    column = scan_mark_column(body, fenced=fenced)
+    if column is not None and column <= len(body) - len(body.lstrip(" \t")):
+        column = None  # a mark that opens the line would open an HTML block
+    if column is None:
+        if not force:
+            return False
+        column = len(body.rstrip(" \t"))
+    lines[target] = body[:column] + marks + body[column:] + line_ending(lines[target])
+    return True
+
+
+def _mark_target(lines: Sequence[str], previous: int, relocate_footnotes: bool) -> int:
+    """The line a page's mark goes after: PREVIOUS, or, when footnote
+    definitions will be relocated, the last line before the definitions that
+    end the page (the definitions leave, the mark stays)."""
+
+    if not relocate_footnotes:
+        return previous
+    index = previous
+    while index >= 0:
+        body = line_body(lines[index])
+        if is_blank(lines[index]) or FOOTNOTE_HEAD_RE.match(body):
+            index -= 1
+            continue
+        break
+    if index < 0 or index == previous or PAGE_MARKER_RE.fullmatch(line_body(lines[index])):
+        return previous
+    return index
+
+
 def apply_boundary_contract_with_break_lines(
     text: str,
     boundaries: dict[int, str],
     *,
     relocate_footnotes: bool = False,
+    scan_marks: bool = False,
+    scan_pages: Iterable[int] | None = None,
 ) -> tuple[str, frozenset[int]]:
     """Apply a contract and retain final line numbers of verified hard breaks.
 
     Call :func:`boundary_contract_problems` before this function. Surrounding blank
     lines are discarded and replaced by the separator mandated by the contract,
     so whitespace cannot silently change the result.
+
+    With SCAN_MARKS each page marker leaves a ``<!-- scan N -->`` where its
+    page starts instead of nothing: right after the last character of the page
+    before (inside a table row's last cell, a list item, a heading; at the
+    exact split of a joined paragraph), on a line of its own only at the head
+    of the text or after a line with no inline content (a fence, a thematic
+    break).  SCAN_PAGES, every page of the PDF, gives the pages without a
+    marker (left out: blank, duplicate) their marks too, beside the next
+    page's mark or at the end of the text.  Removing every mark
+    (:func:`strip_scan_marks`) gives the text without SCAN_MARKS byte for byte.
     """
 
     lines = split_lines(text)
@@ -828,6 +945,18 @@ def apply_boundary_contract_with_break_lines(
     problems = boundary_contract_problems(lines, markers, boundaries)
     if problems:
         raise ValueError("; ".join(problems))
+    if scan_marks and SCAN_MARK_CANDIDATE_RE.search(text):
+        raise ValueError("annotated input already holds scan marks")
+
+    fenced = _fenced_lines(lines) if scan_marks else frozenset()
+    all_pages = sorted(set(scan_pages)) if scan_marks and scan_pages is not None else []
+    own_pages: dict[int, list[int]] = {}
+    if scan_marks:
+        before = 0
+        for marker in markers:
+            own_pages[marker.line_index] = [page for page in all_pages if before < page < marker.page] + [marker.page]
+            before = max(before, marker.page)
+    carried_pages: dict[int, list[int]] = {}
 
     break_sentinels: set[str] = set()
     for marker in reversed(markers):
@@ -835,11 +964,20 @@ def apply_boundary_contract_with_break_lines(
         label = boundaries[marker.page]
         previous, _ = _nearest_nonblank(lines, index - 1, -1)
         following, _ = _nearest_nonblank(lines, index + 1, 1)
-        if label == "start":
-            if following is None:
-                del lines[:]
+        marks = ""
+        if scan_marks:
+            pages = own_pages[index] + carried_pages.pop(index, [])
+            if label != "start" and previous is not None and PAGE_MARKER_RE.fullmatch(line_body(lines[previous])):
+                # An empty page before: its marker takes these marks along.
+                carried_pages[previous] = pages + carried_pages.get(previous, [])
             else:
-                del lines[:following]
+                marks = "".join(scan_mark(page) for page in pages)
+        if label == "start":
+            head = [marks + preferred_newline(lines, index)] if marks else []
+            if following is None:
+                lines[:] = head
+            else:
+                lines[:following] = head
             continue
 
         assert previous is not None
@@ -847,7 +985,12 @@ def apply_boundary_contract_with_break_lines(
         if label == "paragraph" and following is None:
             if not line_ending(lines[previous]):
                 lines[previous] += newline
-            del lines[previous + 1 :]
+            tail: list[str] = []
+            if marks:
+                target = _mark_target(lines, previous, relocate_footnotes)
+                if not _place_marks(lines, target, marks, fenced=target in fenced, force=False):
+                    tail = [marks + newline]
+            lines[previous + 1 :] = tail
             continue
         assert following is not None
         if label == "paragraph" and PAGE_MARKER_RE.fullmatch(
@@ -858,6 +1001,8 @@ def apply_boundary_contract_with_break_lines(
         if label == "join":
             previous, notes = _join_previous(lines, index)
             assert previous is not None
+            if marks:
+                _place_marks(lines, previous, marks, fenced=previous in fenced, force=True)
             carried = lines[notes:index]
             while carried and is_blank(carried[-1]):
                 carried.pop()
@@ -879,9 +1024,28 @@ def apply_boundary_contract_with_break_lines(
             if sentinel in text:
                 raise ValueError("annotated input contains reserved boundary sentinel")
             break_sentinels.add(sentinel)
-            lines[previous + 1 : following] = [sentinel + newline]
+            own_line: list[str] = []
+            if marks:
+                target = _mark_target(lines, previous, relocate_footnotes)
+                if not _place_marks(lines, target, marks, fenced=target in fenced, force=False):
+                    own_line = [marks + newline]
+            lines[previous + 1 : following] = [*own_line, sentinel + newline]
         else:  # List and table continuations retain one physical newline.
+            if marks:
+                _place_marks(lines, previous, marks, fenced=previous in fenced, force=True)
             lines[previous + 1 : following] = []
+
+    if scan_marks and markers:
+        last_page = max(marker.page for marker in markers)
+        trailing = [page for page in all_pages if page > last_page]
+        last, _ = _nearest_nonblank(lines, len(lines) - 1, -1)
+        if trailing and last is not None:
+            marks = "".join(scan_mark(page) for page in trailing)
+            fenced_now = _fenced_lines(lines)
+            if not _place_marks(lines, last, marks, fenced=last in fenced_now, force=False):
+                if not line_ending(lines[last]):
+                    lines[last] += preferred_newline(lines, last)
+                lines.insert(last + 1, marks + preferred_newline(lines, last))
 
     final_lines = split_lines("".join(lines))
     if relocate_footnotes:
@@ -900,13 +1064,104 @@ def apply_boundary_contract(
     boundaries: dict[int, str],
     *,
     relocate_footnotes: bool = False,
+    scan_marks: bool = False,
+    scan_pages: Iterable[int] | None = None,
 ) -> str:
-    """Remove page markers using only explicit manifest labels."""
+    """Remove page markers using only explicit manifest labels (with
+    SCAN_MARKS, turn them into ``<!-- scan N -->`` page marks)."""
 
     result, _ = apply_boundary_contract_with_break_lines(
-        text, boundaries, relocate_footnotes=relocate_footnotes
+        text,
+        boundaries,
+        relocate_footnotes=relocate_footnotes,
+        scan_marks=scan_marks,
+        scan_pages=scan_pages,
     )
     return result
+
+
+def strip_scan_marks(text: str) -> str:
+    """TEXT without its page marks: a line of marks alone goes, a mark inside
+    a line goes and the line stays."""
+
+    out: list[str] = []
+    for line in split_lines(text):
+        body = line_body(line)
+        if SCAN_MARK_LINE_RE.fullmatch(body):
+            continue
+        out.append(SCAN_MARK_RE.sub("", body) + line_ending(line))
+    return "".join(out)
+
+
+def scan_mark_line_map(text: str) -> list[int]:
+    """For each line of ``strip_scan_marks(TEXT)``, its 1-based line number in TEXT."""
+
+    return [
+        number
+        for number, line in enumerate(split_lines(text), 1)
+        if not SCAN_MARK_LINE_RE.fullmatch(line_body(line))
+    ]
+
+
+def scan_mark_problems(text: str, pages: Iterable[int] | None = None) -> list[str]:
+    """What makes TEXT's page marks unusable: not one per page in rising
+    order (every page of PAGES when given), malformed, inside a fenced code
+    block, opening a line that holds text, or alone on a line that cuts a
+    paragraph, a list or a table in two."""
+
+    problems: list[str] = []
+    lines = split_lines(text)
+    fenced = _fenced_lines(lines)
+    seen: list[int] = []
+    for index, line in enumerate(lines):
+        body = line_body(line)
+        number = index + 1
+        found = list(SCAN_MARK_RE.finditer(body))
+        if len(found) != len(re.findall(r"<!--\s*scan\b", body, re.IGNORECASE)):
+            problems.append(f"line {number}: malformed scan mark")
+        if not found:
+            continue
+        seen += [int(match.group("page")) for match in found]
+        if index in fenced:
+            problems.append(f"line {number}: scan mark inside a fenced code block")
+        alone = SCAN_MARK_LINE_RE.fullmatch(body) is not None
+        if not alone and found[0].start() == len(body) - len(body.lstrip(" \t")):
+            problems.append(f"line {number}: scan mark opens a line that holds text")
+        if alone and index > 0 and not is_blank(lines[index - 1]):
+            before = line_body(lines[index - 1])
+            ends_block = (
+                index - 1 in fenced
+                or SCAN_MARK_LINE_RE.fullmatch(before) is not None
+                or HEADING_RE.match(before) is not None
+                or THEMATIC_BREAK_RE.fullmatch(before) is not None
+                or _SETEXT_UNDERLINE_RE.fullmatch(before) is not None
+            )
+            if not ends_block:
+                problems.append(f"line {number}: a line of scan marks right after text cuts its block in two")
+    if any(b <= a for a, b in zip(seen, seen[1:])):
+        problems.append("scan marks are not in rising order without repeats")
+    if pages is not None:
+        wanted = sorted(set(pages))
+        if sorted(set(seen)) != wanted or len(seen) != len(set(seen)):
+            missing = sorted(set(wanted) - set(seen))
+            extra = sorted(set(seen) - set(wanted))
+            detail = []
+            if missing:
+                detail.append("missing " + _page_list(missing))
+            if extra:
+                detail.append("unexpected " + _page_list(extra))
+            problems.append("scan marks do not cover every page once: " + ("; ".join(detail) or "repeats"))
+    return problems
+
+
+def _page_list(pages: Sequence[int]) -> str:
+    runs: list[str] = []
+    for page in pages:
+        if runs and runs[-1].split("-")[-1] == str(page - 1):
+            runs[-1] = runs[-1].split("-")[0] + f"-{page}"
+        else:
+            runs.append(str(page))
+    return ", ".join(runs)
 
 
 def parse_page_spec(values: Sequence[str] | None) -> set[int]:

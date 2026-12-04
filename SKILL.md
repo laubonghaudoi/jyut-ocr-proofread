@@ -18,7 +18,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 ## 二、規矩（兩套都守）
 
 - 以 PDF 圖像為最終依據：保留原有異體字、舊字形同舊式標點（頁面印乜字形就寫乜字形），唔好靜靜正規化，亦唔好過度古化；唔好憑空補字；原書嘅 `[]`、`〈〉`、`□` 呢類符號唔可以當 residual 一律刪；既有轉錄（連你自己上一版）唔係 ground truth，只係底稿。
-- 輸出：只刪書眉、頁碼、版心／書口、印章、索書號、條碼同館藏印；正文數字、註號、圖表入面嘅字同表外說明照轉。印出嘅 `*` 寫 `\*`，雙圈句號寫 `。。`。**全形空格同半形空格要睇語境區分**：原書以空出一整格漢字位斷句（舊式空格斷句，包括前一欄到底寫滿、下一欄欄頂空一格承接上句嘅停頓）或者分隔中文並列詞項、名錄、題號同題名（如 `衣　食`、`一　凡例`）、挪抬單格留白，一律寫全形空格 `　`（`U+3000`），唔好用半形空格；普通段首縮進改用 Markdown 空行分段表示，行首同行尾唔留 `　`（目錄子項縮格除外）；Markdown 語法分隔符（`# `、`## `、`- `、`1. `、`> `）、西文單詞／縮寫之間（如 `G. P.`）、阿拉伯數字同西文單位之間（如 `150 dpi`）以及 HTML 標籤屬性入面，一律用半形空格 ` `（`U+0020`）。長書由 `book_profile.py` 自動量度 `spaceClause`，`<=4` 頁無 profile 嘅空格斷句短檔可喺 `proofread_pages.py` 加 `--space-clause`。註：引用 `[^n]` 留喺原位，定義預設留喺頁底，同一原印號再用就寫 `[^n-2]`，得一半就留一半。表：橫排表照原行列；直排表將由右至左嘅直欄變成由上至下嘅行，唔按內容重排；冇表頭或者有合併格用 HTML `<table>`；跨頁續表合併。交付稿冇頁碼分隔。
+- 輸出：只刪書眉、頁碼、版心／書口、印章、索書號、條碼同館藏印；正文數字、註號、圖表入面嘅字同表外說明照轉。印出嘅 `*` 寫 `\*`，雙圈句號寫 `。。`。**全形空格同半形空格要睇語境區分**：原書以空出一整格漢字位斷句（舊式空格斷句，包括前一欄到底寫滿、下一欄欄頂空一格承接上句嘅停頓）或者分隔中文並列詞項、名錄、題號同題名（如 `衣　食`、`一　凡例`）、挪抬單格留白，一律寫全形空格 `　`（`U+3000`），唔好用半形空格；普通段首縮進改用 Markdown 空行分段表示，行首同行尾唔留 `　`（目錄子項縮格除外）；Markdown 語法分隔符（`# `、`## `、`- `、`1. `、`> `）、西文單詞／縮寫之間（如 `G. P.`）、阿拉伯數字同西文單位之間（如 `150 dpi`）以及 HTML 標籤屬性入面，一律用半形空格 ` `（`U+0020`）。長書由 `book_profile.py` 自動量度 `spaceClause`，`<=4` 頁無 profile 嘅空格斷句短檔可喺 `proofread_pages.py` 加 `--space-clause`。註：引用 `[^n]` 留喺原位，定義預設留喺頁底，同一原印號再用就寫 `[^n-2]`，得一半就留一半。表：橫排表照原行列；直排表將由右至左嘅直欄變成由上至下嘅行，唔按內容重排；冇表頭或者有合併格用 HTML `<table>`；跨頁續表合併。交付稿冇頁碼分隔；`X.md` 每個 PDF 頁開頭嘅 `<!-- scan N -->` 由定稿自動加，唔好手加、手刪、手搬。
 - **唔可以話「已逐頁視覺校對」「已逐頁同 PDF 對照」**：流程淨係喺佢問嘅位睇圖。定唔到嘅位喺 `doubts.md`，冇列出嚟嘅字唔代表一定啱。
 - 唔停低問人：疑點由流程問校對者，異體由規則揀（異體亦唔使人裁），final audit 嘅錯誤亦當疑點照交付；定唔到嘅寫入 `doubts.md`，成個 run 冇一步等人。成本同 token 係用戶嘅決定，佢叫你做就係已經決定咗：唔好因為覺得貴、題多、要等好耐或者自己嘅 token 預算唔夠而停低、暫停、問用戶、改用其他路線或者淨係交草稿，一直做到交付。撞到 rate limit 或者 API 錯誤就等一陣再試，唔好收工。
 - 引擎冇裝好，runner 出 ERROR 講缺乜：照講畀用戶知，唔好改用其他引擎或者其他 OCR 工具。
@@ -104,7 +104,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 - **exit 1**：有一步失敗：`tail -20 BOOK/finish/finish-book.log`，照實話畀用戶知；唔好淨係重跑，亦唔好自己拼書、改封存頁、切裁圖或者手寫 `final.md` 嚟補；
 - **exit 2**：參數或者輸入錯（封存頁封完改過、引擎掉轉咗等），或者同一本書已經有一個 `finish_book.py` 跑緊（第二個乜都唔寫就 exit 2：用 `wait_for_run.py` 等返第一個）。
 
-開關（新書唔使加）：`--proofread`、`--renders`、`--ocr-a`、`--ocr-b`、`--profile`、`--page-manifest`（輸入唔喺慣用位置先用）、`--single-engine`、`--workers`、`--extract-figures`、`--renumber-footnotes`、`--relocate-footnotes`（用戶要求先加）、`--no-deliver`、`--keep-work`、`--clean-renders`。
+開關（新書唔使加）：`--proofread`、`--renders`、`--ocr-a`、`--ocr-b`、`--profile`、`--page-manifest`（輸入唔喺慣用位置先用）、`--single-engine`、`--workers`、`--extract-figures`、`--renumber-footnotes`、`--relocate-footnotes`（用戶要求先加）、`--no-scan-marks`（交冇頁碼標記嘅 `X.md`，用戶要求先加）、`--no-deliver`、`--keep-work`、`--clean-renders`。
 
 `clean_book.py BOOK --all`：0 做完；1 刪到一半停咗：再跑；3 拒絕、乜都冇刪（例如用戶改過 `X.md`，`BOOK` 有 backup、`*.edited-*.md` 或者 `.git`）：照講畀用戶知，唔好自己刪，亦唔好為咗清走而改 `X.md`；2 參數錯。另有 `--dry-run`、`--keep-renders`。
 
@@ -121,7 +121,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 - **交付要短**：`X.md`、`X-doubts.md` 喺邊（冇抄到就講 WARNING 嘅原因；掃描圖書係 `BOOK/final.md`、`BOOK/doubts.md`，講埋 `BOOK` 留低咗）、入書幾多頁、幾多項疑問喺幾多頁（`finish_book.py` 嗰行有齊）、清走咗幾多 MB；有圖（`--extract-figures`）就講 `X-圖/` 喺邊、幾多幅，圖入面嘅字冇轉寫，連圖攞走咗嘅字（例如影印原件嘅轉寫）`X-doubts.md` 逐行列住；講明冇逐頁視覺核對（唔可以話有），定唔到嘅位喺 `X-doubts.md`，要對住原書核。有 `WARNING` 就照講（例如改過嘅 `final.md` 搬咗去 `final.edited-<時間>.md`）；PDF 真係缺頁就講明，唔好自己補。唔好將 `final.md`、`doubts.md` 或者 log 成段讀入對話。交付檔唔好 `git add` 或者 commit。
 - 校對期間嘅進度稿 `BOOK/proofreading.md`：用戶問先講，或者最多每個鐘講一次。
 - 交付之後有網：`X-doubts.md`〈要查資料嘅專名〉嘅專名淨係用文字搜尋（唔好放大頁圖睇），查到就一兩句話畀用戶知，唔改 `X.md`。
-- 用戶叫你改一個字：喺 `X.md` 全書搜同形同一字之差，逐處列畀用戶核，唔做全域替換；改完淨係跑 `"$JYUT_OCR_PYTHON" scripts/audit_ocr_markdown.py X.md --mode final --summary-only`，唔好為咗核而再跑 `finish_book.py`。
+- 用戶叫你改一個字：喺 `X.md` 全書搜同形同一字之差（`<!-- scan N -->` 可能夾喺字中間，搜嗰陣當佢唔存在，改嗰陣留喺原位），逐處列畀用戶核，唔做全域替換；改完淨係跑 `"$JYUT_OCR_PYTHON" scripts/audit_ocr_markdown.py X.md --mode final --summary-only`，唔好為咗核而再跑 `finish_book.py`。
 
 ## 十、要細節先睇 reference（淨係讀嗰節）
 

@@ -1,5 +1,14 @@
 # 更新摘要
 
+## Unreleased — 交付稿保留 PDF 頁界：`<!-- scan N -->` 頁碼標記同 `X-folio.json` 印刷頁碼
+
+- 背景：定稿將工作稿逐頁準確嘅 `<!-- page_NNN -->` 全部刪走，交付之後冇人知道一句喺 PDF 第幾頁。下游文獻庫按字數比例估頁，實測 157 本、3,850 個疑點清單錨點：誤差中位數 5 頁、p90 18 頁，±3 頁內只有 37.6%。修書 book model 逐頁擬合出嚟嘅印刷頁碼（M-4）亦用完即棄。
+- `scripts/jyut_ocr/core/ocr_markdown.py`：`apply_boundary_contract(..., scan_marks=True, scan_pages=...)` 將每個 marker 轉成 `<!-- scan N -->`，放喺該頁開始嘅位，永遠唔開一行（行首註解係 HTML block，會切開段落、表格同列表）：`join`／`list-cont` 放準確斷位，其餘放上一頁最後一行行尾（表格最後一格 `|` 之前、HTML 表 `</td>` 之前、ATX 收尾 `#` 之前、硬換行之前），冇行內內容嘅行（code fence、分隔線、setext 底線）先另起一行；冇 marker 嘅頁同全書最尾嘅頁一樣有標記。新增 `strip_scan_marks`（剝走標記，逐 byte 還原冇標記版）、`scan_mark_line_map`、`scan_mark_problems`。
+- `scripts/finish_book.py`：定稿同時寫 `finish/final-scan.md`，剝走標記要等於 `final.md`、`scan_mark_problems` 要冇問題先交付做 `X.md`，否則交冇標記版加 `WARNING`；`final.md` 交付前俾人改過，亦交冇標記版。`X-doubts.md` 講 `final.md 第 N 行` 嘅位換成 `X.md` 行號。新增 `--no-scan-marks`。修書定到印刷頁碼就寫 `finish/folio.json`（`scripts/jyut_ocr/finish/folio.py`，schema `jyut-ocr-folio/1`：以 PDF SHA-256 同頁數做鍵，連續頁段 `runs`、逐頁 `basis` read／fitted、未定頁嘅 `candidates`、跳號 `jumps`），交付做 `X-folio.json`。
+- `scripts/audit_ocr_markdown.py`：final mode 遇到帶標記嘅檔，先報 `scan-mark` 錯誤，其餘照剝走標記之後嘅字查，行號照原檔；唔再將標記當 `html-comment-in-final`。`scripts/finalize_page_markers.py` 新增 `--scan-marks`。`scripts/clean_book.py` 認交付咗嘅標記版同 `X-folio.json`。
+- 規則：`references/jyut-ocr-detailed-rules.md`「交付稿唔自己加頁碼分隔」保留，加明標記由定稿自動轉出、唔好手加手刪；`long-book-workflow.md` 新增〈頁碼標記〉；`SKILL.md` 改字一節講明搜字時當標記唔存在。
+- 驗證：`tests/test_scan_marks.py` 覆蓋各類頁界、空頁、略過頁、尾頁、註腳搬位、檢查同 folio 表；交付相關 check 改為預期帶標記嘅 `X.md` 同 `X-folio.json`。31 本實書修書輸出（`start`、`paragraph` 頁界）轉換之後，剝走標記逐 byte 等於原定稿，`marked` 渲染嘅 HTML 結構一致。
+
 ## Unreleased — 雙引擎數字回填、目錄引導頁碼、反置圓括號防漏同 final 覆核警告補強
 
 - 背景：核對多冊現代橫排編年大事記、文獻彙編同人物名錄嘅雙引擎機校稿，定位出四處管線級系統性漏補與括號殘留：

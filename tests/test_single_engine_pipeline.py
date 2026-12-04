@@ -15,6 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import apply_packet_answers
 from jyut_ocr.core import content_fidelity as fidelity
+from jyut_ocr.core import ocr_markdown as om
 import finish_book as finish
 import proofread_pages as pp
 import survey_pdf
@@ -242,7 +243,11 @@ class SingleEnginePipelineTests(unittest.TestCase):
                 if source == 'pdf':
                     self.assertEqual(sorted(d['kind'] for d in report['delivered'] if d['written']),
                                      ['doubts', 'final'])
-                    self.assertEqual((Path(tmp) / 'source.md').read_text(), (book / 'final.md').read_text())
+                    # X.md is final.md with a <!-- scan N --> where each PDF page starts.
+                    copied = (Path(tmp) / 'source.md').read_text()
+                    self.assertEqual(copied, (book / 'finish' / 'final-scan.md').read_text())
+                    self.assertTrue(copied.startswith('<!-- scan 1 -->\n'))
+                    self.assertEqual(om.strip_scan_marks(copied), (book / 'final.md').read_text())
                 else:
                     # survey_pdf.py writes source_pdf "" for a folder of images: no copy is tried.
                     self.assertEqual(report['delivered'], [])

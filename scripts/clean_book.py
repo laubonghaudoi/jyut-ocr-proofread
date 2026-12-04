@@ -352,9 +352,8 @@ def delivered(book: Path, pdf: Path) -> Copies:
             raise Refused(f"{path.name} is not beside the PDF ({path.parent})")
         if _deliver._sha256_file(path) not in versions[kind]:
             edited.append(path.name)
-    final = book / finish_book.FINAL
     try:
-        text = final.read_bytes().decode("utf-8")
+        text, _line_map = finish_book.final_copy(book)
     except (OSError, UnicodeError) as error:
         raise Refused(f"no readable {finish_book.FINAL} in the book folder") from error
     if _deliver._sha256(_deliver.figures_for_copy(text, pdf).encode("utf-8")) != versions["final"][-1]:
@@ -379,7 +378,7 @@ def held_inside(book: Path, pdf: Path, copies: Copies) -> list[Path]:
     there would be no other copy.  SKILL.md tells the agent not to open BOOK
     beside the PDF; in review, three such layouts of a made-up book lost
     all three files to --all while the RESULT line called them left alone."""
-    return [path for path in (pdf, copies.paths["final"], copies.paths["doubts"], copies.figures)
+    return [path for path in (pdf, copies.paths["final"], copies.paths["doubts"], copies.paths["folio"], copies.figures)
             if (path.exists() or path.is_symlink()) and (_inside(book, path) or _under(book, path))]
 
 
@@ -612,7 +611,8 @@ def temporaries(book: Path, repaired: Path, profile: Path | None) -> list[tuple[
         (book / finish_book.FINISH_DIR, dotted((finish_book.FINAL, finish_book.WRITTEN_NAME, finish_book.DOUBTS_JSON,
                                                 finish_book.REPORT_NAME, finish_book.FIGURES_JSON,
                                                 finish_book.FIGURES_SOURCE, finish_book.FOOTNOTES_JSON,
-                                                finish_book.BOUNDARIES_NAME))),
+                                                finish_book.BOUNDARIES_NAME, finish_book.SCAN_FINAL,
+                                                finish_book.FOLIO_NAME))),
         (repaired, dotted((ri.REPORT_NAME, *ri.RUN_FILES))),
         (repaired / "pages", re.compile(r"\.page-\d{4,}\.md\.tmp")),
     ]
@@ -731,7 +731,7 @@ def beside_pdf(pdf: Path, copies: Copies) -> list[Item]:
     """The person's files beside the PDF, never touched: the PDF, X.md,
     X-doubts.md, X-圖/ and the copies moved aside as *.edited-*.md."""
     stem = _deliver.copy_name(pdf, "final")[:-3]
-    paths = [pdf, copies.paths["final"], copies.paths["doubts"]]
+    paths = [pdf, copies.paths["final"], copies.paths["doubts"], copies.paths["folio"]]
     paths += sorted(p for p in pdf.parent.glob(f"{glob_escape(stem)}*.edited-*.md") if p not in paths)
     paths.append(copies.figures)
     return [Item(path, f"{path.name}{'/' if path.is_dir() else ''} beside the PDF", _bytes(path),

@@ -234,6 +234,8 @@ python3 scripts/finalize_page_markers.py combined-annotated.md --expected-count 
 python3 scripts/audit_ocr_markdown.py final.md --mode final --annotated-source combined-annotated.md --boundary-manifest boundaries.json --notation-policy notation-policy.json --source-exceptions source-exceptions.json --page-manifest page-manifest.json --source-pdf /current/path/source.pdf --json-report final-audit.json
 ```
 
+交付稿要保留每個 PDF 頁嘅開頭（`<!-- scan N -->`，見 `long-book-workflow.md`〈頁碼標記〉），寫檔嗰條加 `--scan-marks`：同一份 contract 將 marker 轉成標記而唔係刪走，`--skip-pages` 嗰啲頁都有標記；final audit 會先查標記擺位，再照剝走標記之後嘅字查，`--annotated-source` 嘅比對亦用剝走標記嘅字。
+
 第一次核對 boundary／issue 必須保留預設 verbose 輸出。全部位置已人工處理後，長書重跑可加 `--summary-only`；audit 仍按 severity/code 列 deterministic `ISSUE-COUNT`，finalizer 仍保留 dry-run 同 write 摘要，exit code 不變。見到任何非零 issue count，就移除 `--summary-only` 重跑定位，唔可以只憑摘要放行。
 
 Annotated 命令故意唔帶 notation policy：即使來源符號已核圖，佢只可以係 known annotated-stage issue，唔可以將該 gate 稱為 clean；final mode 先按 exact policy accept。文件冇 notation policy 或 source exception 時，省略相應 final options；`structured` page manifest 唔好省略。每個 scan record 預設都應有 marker；若空白、重複或其他已核實原因刻意唔設 marker，要喺該 record 明寫 `"marker_expected": false`，唔靠未封存嘅 command-line skip 暗示。Assembler 同 audit 都會將實際 annotated markers 同 sealed policy 對賬。

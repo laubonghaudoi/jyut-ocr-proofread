@@ -703,9 +703,11 @@ def chain_checks(tmp: Path) -> None:
     record = json.loads((book / "delivered.json").read_text(encoding="utf-8"))
     before = (book / "final.md").read_text(encoding="utf-8")
     audit_before = json.loads((book / "finish" / "final-audit.json").read_text(encoding="utf-8"))["counts"]
-    check(code == 0 and len(lines) == 5 and "figures" not in lines[0] and not (shelf / FOLDER).exists()
-          and len(record) == 2 and not (book / "figures").exists(),
-          f"no regions: no figure, no X-圖/, delivered.json records X.md and X-doubts.md only ({lines[0][-120:]})")
+    copies = sorted([f"{STEM}.md", f"{STEM}-doubts.md", f"{STEM}-folio.json"])
+    check(code == 0 and len(lines) == 6 and "figures" not in lines[0] and not (shelf / FOLDER).exists()
+          and sorted(Path(p).name for p in record) == copies and not (book / "figures").exists(),
+          f"no regions: no figure, no X-圖/, delivered.json records X.md, X-doubts.md and X-folio.json only "
+          f"({lines[0][-120:]})")
 
     set_regions(book, 6, [region("image", [0.05, 0.05, 0.3, 0.2]), region("image", [0.5, 0.8, 0.4, 0.15])])
     set_regions(book, 9, [region("chart", [0.2, 0.3, 0.5, 0.3]), region("header_image", [0.0, 0.0, 1.0, 0.1])])
@@ -714,7 +716,8 @@ def chain_checks(tmp: Path) -> None:
     # regions give no picture without --extract-figures, and the text stays.
     code, lines = finished(book, extract=False)
     record = json.loads((book / "delivered.json").read_text(encoding="utf-8"))
-    check(code == 0 and "figures" not in lines[0] and not (shelf / FOLDER).exists() and len(record) == 2
+    check(code == 0 and "figures" not in lines[0] and not (shelf / FOLDER).exists()
+          and sorted(Path(p).name for p in record) == copies
           and not (book / "figures").exists() and (book / "final.md").read_text(encoding="utf-8") == before,
           f"regions without --extract-figures (the default): no figure, no X-圖/, final.md as before ({lines[0][-120:]})")
     code, lines = finished(book)
@@ -770,7 +773,8 @@ def chain_checks(tmp: Path) -> None:
         set_regions(book, scan, [])
     code, lines = finished(book)
     record = json.loads((book / "delivered.json").read_text(encoding="utf-8"))
-    check(code == 0 and not folder.exists() and not (book / "figures").exists() and len(record) == 2
+    check(code == 0 and not folder.exists() and not (book / "figures").exists()
+          and sorted(Path(p).name for p in record) == copies
           and "![](" not in (shelf / f"{STEM}.md").read_text(encoding="utf-8"),
           f"every figure gone: X-圖/ removed, delivered.json without pictures, no image line ({sorted(record)})")
     set_regions(book, 6, [region("image", [0.05, 0.05, 0.3, 0.2]), region("image", [0.5, 0.8, 0.4, 0.15])])
