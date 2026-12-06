@@ -2121,7 +2121,7 @@ def heading_dashes(book: Any, model: Mapping[str, Any], scan: int, text: str, fa
     marks = Marks(page_data(book, model, scan, text), facts)
     plan = Plan()
     for k1, k2, start, end, span, non, gap_raw in marks.gaps():
-        if k1 < 0 or "\n" in span or not lint.HEADING.match(marks.line_of(k2)):
+        if k1 < 0 or k2 >= len(marks.s.chars) or "\n" in span or not lint.HEADING.match(marks.line_of(k2)):
             continue
         found = marks.dash(k1, k2, span, non, gap_raw)
         if isinstance(found, Doubt):
