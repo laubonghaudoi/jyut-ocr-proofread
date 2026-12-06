@@ -338,7 +338,7 @@ where the engines read a gap slightly apart):
   two, and another entry differs in a mark), in the other the page's colon
   after the heading could be matched to an entry's own colon on the next
   line as well (the place was not unique).  The rule now writes 9 of them
-  and the year; the entry the engines read a mark apart stays a doubt.  No
+  and the year; the entry the engines read a mark apart stayed a doubt.  No
   other page of that book or of three others holds such a gap.  A bench
   copy of the page (jyut-ocr-bench, 2026-11-18, drafts of its own) lost the
   nine entries of the second gap again, 966 characters: engine B read
@@ -351,6 +351,13 @@ where the engines read a gap slightly apart):
   reads them, the doubt naming the words.  Replayed on the sealed pages of
   two model runs of the bench: 8 of the 9 entries written, the one read a
   mark apart a doubt, 103 characters missing; no other case changed.
+  Lines that hold the same words and figures and one mark in two forms
+  (mark_apart: engine A Press. 1967, engine B Press, 1967) are now written
+  as engine A reads them, the doubt naming both forms: left out, the entry
+  was lost whole for one mark (2026-12-06, the same page sealed by a local
+  35B model: the ninth entry written, 12 figures and 70 letters back, its
+  one mark engine A's and wrong).  Two marks apart, a mark more or less, a
+  letter or a figure apart still leave the line out as a doubt.
 Nothing both engines read is left out with nothing said: the runs both
 engines read in a gap that the page lacks there, that no edit of the gap
 writes and no doubt raised on it names, are a `run-no-place` doubt naming
@@ -923,6 +930,39 @@ def slightly(a: Sequence[Token], b: Sequence[Token], letter: bool = True) -> str
     x, y = (letters or apart)[0]
     more = f", {len(apart) - 1} more word(s) apart" if len(apart) > 1 else ""
     return f"{'a letter' if letters else 'apostrophes, hyphens or case'} apart (engine A {x}, engine B {y}{more})"
+
+
+# N2: a unit of _units that is a mark - its class as fused() writes it, a
+# connector as the character a run would hold it as, or a quotation mark.
+_MARK_UNITS = frozenset(_FUSED_MARK.values()) | {"'"}
+
+
+def _mark_unit(unit: str) -> bool:
+    return unit in _MARK_UNITS or (unit.startswith("\x01") and unit.endswith("\x01"))
+
+
+def mark_apart(a: Sequence[Token], b: Sequence[Token]) -> str | None:
+    """N2: how two readings of a whole line of Western text are apart where
+    they hold, unit for unit (_units), the same figures and the same words
+    (apart in case or in an apostrophe or hyphen inside a word at most, as
+    slightly() allows with no letter) and one mark in two forms: engine A
+    Press. 1967 where engine B reads Press, 1967.  The two forms are named.
+    None otherwise: a mark more or less, two or more marks apart, a letter
+    or a figure apart, a note marker or unknown markup apart."""
+    if not all(any(re.search(rf"[{LATIN}]", t.raw) for t in runs_of(toks)) for toks in (a, b)):
+        return None
+    ua, ub = _units(a), _units(b)
+    if len(ua) != len(ub):
+        return None
+    apart = [(x, y) for x, y in zip(ua, ub) if x != y]
+    marks = [(x, y) for x, y in apart if _mark_unit(x) and _mark_unit(y)]
+    if len(marks) != 1:
+        return None
+    if not all(_LETTERS.fullmatch(x) and _LETTERS.fullmatch(y) and _key(x) == _key(y)
+               for x, y in apart if (x, y) not in marks):
+        return None
+    x, y = (m.strip("\x01") for m in marks[0])
+    return f"a mark apart (engine A {x}, engine B {y})"
 
 
 def runs_of(toks: Sequence[Token]) -> list[Token]:
@@ -3330,12 +3370,24 @@ def _whole_lines(page: PageRuns, gap: Gap, lines: Sequence[Sequence[Token]], pla
             # figure or a mark) are written as engine A reads them, the
             # doubt naming the words (the bench copy of the bibliography
             # page: Dardess's T'ai-ho, which engine B reads Tai-ho).
-            slight = []
+            # Lines that hold the same words and figures and one mark in two
+            # forms (mark_apart) are written as engine A reads them too, the
+            # doubt naming both forms: left out, the line is lost whole for
+            # one mark that may be wrong (the bench page: Ho, Ping-ti's entry,
+            # 101 characters, engine A Press. 1967 where the print and engine
+            # B have Press, 1967).
+            slight, marked = [], []
             for ns, ms in differ:
-                why = slightly([t for n in ns for t in a_lines[n]], [t for m in ms for t in b_lines[m]], letter=False)
+                a_seg, b_seg = [t for n in ns for t in a_lines[n]], [t for m in ms for t in b_lines[m]]
+                why = slightly(a_seg, b_seg, letter=False)
                 if why is not None:
                     slight.append(((ns, ms), why))
-            differ = [pair for pair in differ if pair not in [p for p, _ in slight]]
+                    continue
+                why = mark_apart(a_seg, b_seg)
+                if why is not None:
+                    marked.append(((ns, ms), why))
+            written = [p for p, _ in slight + marked]
+            differ = [pair for pair in differ if pair not in written]
             apart = [n for ns, _ in differ for n in ns]
             if slight:
                 plan.doubts.append(("run-engines-differ", scan,
@@ -3343,10 +3395,16 @@ def _whole_lines(page: PageRuns, gap: Gap, lines: Sequence[Sequence[Token]], pla
                                                            "written as engine A reads them"),
                                     {**readings([p for p, _ in slight]), "written": "A",
                                      "apart": [why for _, why in slight]}))
+            if marked:
+                plan.doubts.append(("run-engines-differ", scan,
+                                    _gap_detail(page, gap, f"{len(marked)} whole line(s) a mark apart; "
+                                                           "written as engine A reads them"),
+                                    {**readings([p for p, _ in marked]), "written": "A",
+                                     "apart": [why for _, why in marked]}))
             # Lines that differ in hyphens or apostrophes only are written as
             # engine A reads them (nearly), the two readings on record.
             near = [(ns, ms) for ns, ms in pairs if ns[0] not in apart and _joined(a_lines, ns) != _joined(b_lines, ms)
-                    and (ns, ms) not in [p for p, _ in slight]]
+                    and (ns, ms) not in written]
             if near:
                 plan.doubts.append(("run-engines-differ", scan,
                                     _gap_detail(page, gap, f"{len(near)} whole line(s) hyphens or apostrophes apart; "

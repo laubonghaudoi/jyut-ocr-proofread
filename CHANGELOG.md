@@ -1,5 +1,12 @@
 # 更新摘要
 
+## Unreleased — 修書 N2：整行外文得一個標點唔同都照引擎 A 寫入；SKILL.md 講明封頁唔係交付稿
+
+- 背景：一頁外文書目（jyut-ocr-bench `doukeoi-zingkeoi/s0583`），兩個引擎讀 `Ho, Ping-ti … Press. 1967.`／`Press, 1967.`，淨係差一個標點，修書就成條條目唔寫（約 100 個字、12 個數字），淨係記疑問。27B、Haiku、Gemini、本機 35B 嘅定稿全部都漏咗呢條。另外有人用 35B 評測嗰陣自己砌 `proofread/page-*.md` 計分、冇跑 `finish_book.py`，封頁淨係合併咗漢字，數字、外文同假名冇修書補返，同一頁得 0 至 8 個數字（定稿 62 個）。
+- `scripts/jyut_ocr/repair/runs.py`：新增 `mark_apart`。N2 嘅整行西文，兩個引擎字同數字逐個一樣（大小寫、字內連字號／撇號照 `slightly` 放寬）而得一個標點形式唔同，就照引擎 A 寫入，`run-engines-differ` 疑問列明兩個寫法（`a mark apart (engine A ., engine B ,)`）。差兩個或以上標點、多一個少一個標點、差字母或者數字，照舊留做疑問。
+- `SKILL.md` 第四節第 5 步：封頁唔係交付稿，交付、計分、比較一定用 `final.md`／`X.md`；頁碼唔連續就每段連續頁開一本書。
+- 測試：`tests/check_repair_runs.py` 書目一組改為預期差一個標點嘅條目寫入（連疑問內容），新增差兩個標點、多一個標點兩個留低嘅反例。
+
 ## Unreleased — 交付稿保留 PDF 頁界：`<!-- scan N -->` 頁碼標記同 `X-folio.json` 印刷頁碼
 
 - 背景：定稿將工作稿逐頁準確嘅 `<!-- page_NNN -->` 全部刪走，交付之後冇人知道一句喺 PDF 第幾頁。下游文獻庫按字數比例估頁，實測 157 本、3,850 個疑點清單錨點：誤差中位數 5 頁、p90 18 頁，±3 頁內只有 37.6%。修書 book model 逐頁擬合出嚟嘅印刷頁碼（M-4）亦用完即棄。
