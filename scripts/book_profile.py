@@ -156,6 +156,22 @@ def page_candidates(renders: Path, drafts: Path, drafts2: Path) -> list[dict[str
     return out
 
 
+def has_paired_text(renders: Path, drafts: Path, drafts2: Path) -> bool:
+    """True when at least one page has both drafts, a render, and any non-whitespace text (even without CJK)."""
+    for path in sorted(drafts.glob("page-*.txt")):
+        match = re.fullmatch(r"page-(\d{4})\.txt", path.name)
+        if not match:
+            continue
+        page = int(match.group(1))
+        other = drafts2 / path.name
+        render = renders / f"page-{page:04d}.png"
+        if not (other.is_file() and render.is_file()):
+            continue
+        if path.read_text(encoding="utf-8").strip() or other.read_text(encoding="utf-8").strip():
+            return True
+    return False
+
+
 def select_probe_pages(candidates: Sequence[Mapping[str, Any]], count: int) -> list[int]:
     """Spread the probe across the book: the fullest page of each stratum."""
     if not candidates:
@@ -772,7 +788,7 @@ def profile_book(arguments: argparse.Namespace) -> int:
         return 2
     started = time.monotonic()
     candidates = page_candidates(renders, drafts, drafts2)
-    if not candidates:
+    if not candidates and not has_paired_text(renders, drafts, drafts2):
         print("ERROR no page has both drafts, a render and any text", file=sys.stderr)
         return 1
     aligned = [c for c in candidates if c["agreement"] >= PROBE_MINIMUM_AGREEMENT]
