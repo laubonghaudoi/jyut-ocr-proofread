@@ -60,7 +60,7 @@ from jyut_ocr.proofread.furniture import (  # noqa: E402
     UNCORROBORATED_WITNESS, cut_engine_b_loops, engine_b_cut_off, furniture_leftover,
     head_size_matches, is_running_head, learned_band, learned_head_block, learned_leftover,
     learned_record, loop_unit_from_tag, margin_furniture, needs_placed_stem, non_cjk_text,
-    order_judgement, readings_dropped, removable_text, unsupported_reading,
+    order_judgement, readings_dropped, removable_text, strip_line_heads, unsupported_reading,
 )
 from jyut_ocr.proofread.punctuation import (  # noqa: E402
     ANY_FORM_PAGE_PLACES, FORM_FOLD, MARK_FORMS, UNMARKED_SAMPLE, agreed_marks, assemble_passes,
@@ -159,6 +159,9 @@ class _PageState:
     page_bracketed: list[tuple[int, str, str]] = field(default_factory=list)
     figure_why: dict[int, str] = field(default_factory=dict)
     loops_dropped: list[dict[str, Any]] = field(default_factory=list)
+    # The book's line heads (its 版心) taken out of either engine's reading
+    # before the merge (strip_line_heads): kept in the seal, lineHeadsDropped.
+    line_heads_dropped: list[dict[str, Any]] = field(default_factory=list)
     decision_changes: list[dict[str, Any]] = field(default_factory=list)
     lopsided: list[dict[str, Any]] = field(default_factory=list)
     readings_lost: list[dict[str, Any]] = field(default_factory=list)
@@ -514,6 +517,17 @@ def _prepare_merge_segments(page: _PageState) -> _MergeState:
     # On an order conflict, the engine whose reading the page takes whole.
     merge.order_text = None
     page.blocks = load_blocks(page.job.draft_json)
+    # The book's line heads - a 版心 the layout set as lines of a body block,
+    # which no block-level head and no recurring 8-gram finds (furniture.py,
+    # LEAF_NUMERALS) - come out of both engines' readings before they are
+    # aligned: furniture by the book's own evidence, as a block that is a
+    # running head is (profile_furniture).  Kept in the seal (lineHeadsDropped).
+    line_heads = getattr(page.arguments, "line_heads", None) or {}
+    if line_heads.get("stems"):
+        stripped = strip_line_heads(page.blocks, page.draft, page.draft2, line_heads, page.job.scan_page)
+        if stripped["dropped"]:
+            page.blocks, page.draft, page.draft2 = stripped["blocks"], stripped["draft"], stripped["draft2"]
+            page.line_heads_dropped.extend(stripped["dropped"])
     # One looped engine-A block is set aside rather than the whole of engine
     # A's page - only when what is left then merges; otherwise the page is
     # judged as it always was (order_judgement).
@@ -633,7 +647,8 @@ def _prepare_merge_segments(page: _PageState) -> _MergeState:
     merge.block_lengths = [len(CJK(b["text"])) for b in page.blocks]
     merge.block_ends = list(itertools.accumulate(merge.block_lengths))
     merge.offsets_valid = bool(page.blocks) and sum(merge.block_lengths) == len(CJK(page.draft))
-    merge.book_heads = sorted(set(profile_section(page.arguments, "layout").get("runningHeads") or []))
+    merge.book_heads = sorted(set(profile_section(page.arguments, "layout").get("runningHeads") or [])
+                              | set((getattr(page.arguments, "line_heads", None) or {}).get("stems") or []))
     merge.book_furniture = getattr(page.arguments, "furniture", frozenset())
     merge.table_work = merge.offsets_valid
     # An order-conflict page that took engine A's reading takes a table
@@ -795,7 +810,10 @@ def _adjudicate_and_resolve(page: _PageState, merge: _MergeState) -> None:
 
     # Decision D3: a short insertion only one engine read is asked of 裁決.
     insertion_rule = page.mode == "merge"
-    merge.page_heads = sorted(set(profile_section(page.arguments, "layout").get("runningHeads") or []))
+    # The line heads too (strip_line_heads): what is left of a 版心 one engine
+    # read, and 裁決 answers is not printed there, is furniture to the guard.
+    merge.page_heads = sorted(set(profile_section(page.arguments, "layout").get("runningHeads") or [])
+                              | set((getattr(page.arguments, "line_heads", None) or {}).get("stems") or []))
     merge.page_furniture = getattr(page.arguments, "furniture", frozenset())
 
     def short_insertion(seg: Mapping[str, Any], a_start: int, b_start: int) -> bool:
@@ -3753,6 +3771,9 @@ def _finalize_and_seal(page: _PageState) -> dict[str, Any]:
         # share, set aside (quarantine_looped_block): kept here, as a page's
         # discarded reading is, so the judgement can be undone.
         "engineALoopsDropped": page.loops_dropped,
+        # The book's line heads (its 版心) taken out of either engine's reading
+        # before the merge (strip_line_heads), with the lines as each read them.
+        "lineHeadsDropped": page.line_heads_dropped,
         # Each text change a decision-dependent rule made (see decision_changes).
         "decisionChanges": page.decision_changes,
         # The note-numbers answer (ask_note_numbers), where it was asked.

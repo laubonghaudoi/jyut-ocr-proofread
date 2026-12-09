@@ -6,6 +6,8 @@ from collections import Counter
 import difflib
 import itertools
 import json
+import math
+import statistics
 import os
 from pathlib import Path
 import re
@@ -20,7 +22,7 @@ from jyut_ocr.proofread.core import (  # noqa: E402
     ANSWER_DELETION_LIMIT, CJK, DEGENERATE_NGRAM_RATIO, DELETED_RUN_LIMIT, DROP_GRAM,
     FOLIO_MAX_FIGURES, FURNITURE_LABELS, HEAD_SIZE_RATIO, INSERTION_LIMIT, LONE_FOLIO,
     LOOPED_READING, NUMERAL_CHARS, UNCORROBORATED_MINIMUM, WHOLE_PAGE_FURNITURE_LABELS,
-    distinct_ngram_ratio, layout_index, profile_section, strip_grounding,
+    distinct_ngram_ratio, layout_index, load_blocks, profile_section, strip_grounding,
 )
 from jyut_ocr.proofread.variants import variant_fold  # noqa: E402
 from jyut_ocr.proofread.adjudicate import (  # noqa: E402
@@ -500,6 +502,300 @@ def furniture_grams(draft_paths: Sequence[Path]) -> set[str]:
         return set()
     floor = max(FURNITURE_MINIMUM_PAGES, int(pages * FURNITURE_PAGE_SHARE))
     return {gram for gram, count in seen.items() if count >= floor}
+
+
+# 版心 lines.  A woodblock leaf prints its 版心 down the fold strip in its
+# middle: the book's title, its 卷 and section, the leaf number, sometimes the
+# hall that cut it (漫堂墨品　三　翠琅玕館叢書; 粵東文海卷一　勅　五).  A reprint
+# such as 廣州大典 shows each leaf whole, so the 版心 is the column on the leaf's
+# centre line.  Measured there (2026-12-09): engine A wrote it as the last lines
+# of the block of the column before the fold (「…漱金線」「漫堂墨品」
+# 「三翠琅玕館叢書」) or as thin blocks of its own on the centre line
+# (「廣東通志卷十三職官上」); engine B read it on 6 of 23 pages, engine A on 15,
+# both on 5.  No block-level head finds it (book_profile.survey_layout counts
+# whole blocks), no 8-gram of it recurs (its 卷 and leaf number change), so the
+# deletion guard kept it over 裁決's 無 and wrote it into the body, once inside a
+# sentence (「㫄辛[濠堂墨品一翠琅玕館叢書]丑字」).
+#
+# It is measured from the book alone, by place and by recurrence together:
+# a line on the centre line (banxin_candidates: a thin block of one line across
+# it, or the first or last lines of a block whose edge meets it) whose title
+# stem - its first BANXIN_STEM characters once the numerals are taken off and
+# the variants folded - is on at least BANXIN_PAGE_SHARE of the pages (and
+# three).  Place keeps a 卷端 title (粵東文海卷一, at the leaf's right edge)
+# and the body's own words; recurrence keeps a body column that happens to
+# stand on the centre line of a half-leaf.
+LEAF_NUMERALS = "".join(sorted(NUMERAL_CHARS | set("廿卅卌")))
+BANXIN_STEM = 4
+BANXIN_PAGE_SHARE = 0.25
+BANXIN_NEAR = 0.75
+# A 版心 line is short; a section label or the hall's name beside the leaf
+# number shorter still (勅, 職官上, 文畬堂).
+BANXIN_LINE_LIMIT = 16
+BANXIN_LABEL_LIMIT = 10
+# How near the centre line a block's edge comes when its outermost column is
+# the 版心 (normalised page width: a column is about 0.025 wide), and how thin
+# a block of one line across it is.
+BANXIN_EDGE_INSIDE = 0.03
+BANXIN_EDGE_OUTSIDE = 0.004
+BANXIN_THIN = 0.045
+# The reprint's own margin (its title, 輯 and page number) is no part of the leaf.
+BANXIN_MARGIN = 0.1
+BANXIN_FRAME_LABELS = frozenset({"header", "footer", "number", "doc_title", "seal", "image", "figure", "table"})
+
+
+def _numeral_free(line: str) -> str:
+    return "".join(c for c in CJK(line) if c not in LEAF_NUMERALS)
+
+
+def banxin_stem(line: str) -> str:
+    """A line's title stem: its first BANXIN_STEM characters with numerals taken
+    off and variants folded (粵/粤); "" for a shorter line."""
+    text = variant_fold(_numeral_free(line))
+    return text[:BANXIN_STEM] if len(text) >= BANXIN_STEM else ""
+
+
+def _stem_matches(line: str, stems: Collection[str]) -> bool:
+    stem = banxin_stem(line)
+    if not stem or not stems:
+        return False
+    return stem in stems or any(
+        difflib.SequenceMatcher(None, stem, known, autojunk=False).ratio() >= BANXIN_NEAR for known in stems)
+
+
+def _numerals_only(line: str) -> bool:
+    chars = CJK(line)
+    return bool(chars) and all(c in LEAF_NUMERALS for c in chars)
+
+
+def leaf_centre(blocks: Sequence[Mapping[str, Any]]) -> float | None:
+    """The centre line of the page's leaves: the middle of the span of its body
+    blocks, the reprint's margin and furniture left out.  None with fewer than
+    two such blocks."""
+    spans = []
+    for block in blocks:
+        box = block.get("box")
+        if block.get("label") in BANXIN_FRAME_LABELS or not isinstance(box, list) or len(box) != 4:
+            continue
+        x, w = float(box[0]), abs(float(box[2]))
+        if BANXIN_MARGIN <= x + w / 2 <= 1 - BANXIN_MARGIN:
+            spans.append((x, x + w))
+    if len(spans) < 2:
+        return None
+    return (min(a for a, _ in spans) + max(b for _, b in spans)) / 2
+
+
+def banxin_candidates(blocks: Sequence[Mapping[str, Any]],
+                      centre: float | None = None) -> list[tuple[int, str, list[int]]]:
+    """The lines of BLOCKS on the leaves' centre line CENTRE (the page's own,
+    leaf_centre, when None): (block index, where, line indices), WHERE "whole"
+    (a thin block of one line across the line), "end" (a block whose left edge
+    meets it: its last lines are the leftmost column) or "start" (a block
+    whose right edge meets it: its first lines)."""
+    if centre is None:
+        centre = leaf_centre(blocks)
+    if centre is None:
+        return []
+    found = []
+    for position, block in enumerate(blocks):
+        box = block.get("box")
+        if block.get("label") in ("header", "footer", "number") or not isinstance(box, list) or len(box) != 4:
+            continue
+        x, w = float(box[0]), abs(float(box[2]))
+        lines = [i for i, line in enumerate(_lines_of(block.get("text"))) if CJK(line)]
+        if not lines:
+            continue
+        if len(lines) == 1:
+            if w <= BANXIN_THIN and x - BANXIN_EDGE_OUTSIDE <= centre <= x + w + BANXIN_EDGE_OUTSIDE:
+                found.append((position, "whole", lines))
+            continue
+        if centre - BANXIN_EDGE_INSIDE <= x <= centre + BANXIN_EDGE_OUTSIDE and x + w > centre:
+            found.append((position, "end", lines))
+        if centre - BANXIN_EDGE_OUTSIDE <= x + w <= centre + BANXIN_EDGE_INSIDE and x < centre:
+            found.append((position, "start", lines))
+    return found
+
+
+def _lines_of(text: str) -> list[str]:
+    return str(text or "").split("\n")
+
+
+def _centre_texts(blocks: Sequence[Mapping[str, Any]], centre: float | None) -> list[str]:
+    """The short lines on the centre line that measure_line_heads counts."""
+    texts = []
+    for position, where, indices in banxin_candidates(blocks, centre):
+        lines = _lines_of(blocks[position].get("text"))
+        edge = indices if where == "whole" else indices[-3:] if where == "end" else indices[:3]
+        texts += [lines[i] for i in edge if len(CJK(lines[i])) <= BANXIN_LINE_LIMIT]
+    return texts
+
+
+def _page_parity(path: Path) -> int | None:
+    found = re.search(r"page-(\d+)", path.name)
+    return int(found.group(1)) % 2 if found else None
+
+
+def measure_line_heads(draft_jsons: Sequence[Path]) -> dict[str, Any]:
+    """The book's 版心 (see LEAF_NUMERALS), from engine A's page drafts:
+    {"stems": its title stems, "centres": {"0"|"1": the leaves' centre line on
+    even and odd pages}}, empty with no 版心.
+
+    The centre line is the median over the pages of one parity of each page's
+    own (leaf_centre): a reprint sets the leaves of all its even pages, and of
+    all its odd ones, in one place, while a page whose leaf is half printed (a
+    book's last) puts its own centre wide of the fold.  A stem is a title stem
+    when it, or one BANXIN_NEAR like it (濠堂墨品 for 漫堂墨品), is on the
+    centre line on BANXIN_PAGE_SHARE of the pages and three.  Read every draft
+    of the book, as furniture_grams does: a page cannot tell its 版心 from a
+    sentence, the book can.  No model call."""
+    pages: list[tuple[int | None, list[dict[str, Any]]]] = []
+    for path in draft_jsons:
+        blocks = load_blocks(path)
+        if blocks:
+            pages.append((_page_parity(path), blocks))
+    if len(pages) < FURNITURE_MINIMUM_PAGES:
+        return {}
+    by_parity: dict[str, list[float]] = {}
+    for parity, blocks in pages:
+        centre = leaf_centre(blocks)
+        if centre is not None and parity is not None:
+            by_parity.setdefault(str(parity), []).append(centre)
+    centres = {parity: statistics.median(values) for parity, values in by_parity.items()}
+    stems_on: list[set[str]] = []
+    for parity, blocks in pages:
+        centre = centres.get(str(parity)) if parity is not None else None
+        stems_on.append({stem for stem in map(banxin_stem, _centre_texts(blocks, centre)) if stem})
+    distinct = sorted(set().union(*stems_on))
+    near = {stem: {other for other in distinct
+                   if other == stem or difflib.SequenceMatcher(None, stem, other, autojunk=False).ratio() >= BANXIN_NEAR}
+            for stem in distinct}
+    floor = max(FURNITURE_MINIMUM_PAGES, math.ceil(len(pages) * BANXIN_PAGE_SHARE))
+    exact = Counter(stem for here in stems_on for stem in here)
+    recurring = [stem for stem in distinct if sum(1 for here in stems_on if here & near[stem]) >= floor]
+    # One stem for each title: the reading of it most pages have; its misreads
+    # still match it (_stem_matches, BANXIN_NEAR).
+    stems = sorted(stem for stem in recurring
+                   if not any(exact[other] > exact[stem] or (exact[other] == exact[stem] and other < stem)
+                              for other in near[stem] if other != stem))
+    return {"stems": stems, "centres": {k: round(v, 4) for k, v in centres.items()}} if stems else {}
+
+
+def _banxin_run(lines: Sequence[str], indices: Sequence[int], where: str, stems: Collection[str]) -> list[int]:
+    """The lines of one centre-line block that are its 版心.
+
+    "end": the column is read top to bottom after the block's body, so from
+    the block's end inward: title lines (a book's title and its series),
+    leaf numbers and short labels (BANXIN_LABEL_LIMIT), cut back on the
+    inner side to a title line, which must be there - a short last line of the
+    body before the 版心 stays.  "start": the
+    title line first, then the leaf numbers straight after it.  "whole": the
+    block's one line, a title line or a leaf number."""
+    def title(i: int) -> bool:
+        return len(CJK(lines[i])) <= BANXIN_LINE_LIMIT and _stem_matches(lines[i], stems)
+
+    if where == "whole":
+        i = indices[0]
+        return [i] if title(i) or _numerals_only(lines[i]) else []
+    if where == "end":
+        run: list[int] = []
+        for i in reversed(indices):
+            if title(i) or _numerals_only(lines[i]) or len(CJK(lines[i])) <= BANXIN_LABEL_LIMIT:
+                run.append(i)
+                continue
+            break
+        while run and not title(run[-1]):
+            run.pop()
+        return sorted(run)
+    run = []
+    for n, i in enumerate(indices):
+        if (n == 0 and title(i)) or (run and _numerals_only(lines[i])):
+            run.append(i)
+            continue
+        break
+    return run
+
+
+def strip_line_heads(blocks: Sequence[Mapping[str, Any]], draft: str, draft2: str | None,
+                     heads: Mapping[str, Any], scan_page: int | None = None) -> dict[str, Any]:
+    """Engine A's blocks and page text, and engine B's page text, with the
+    page's 版心 taken out, before the two are aligned (HEADS: the book's 版心,
+    measure_line_heads; SCAN_PAGE picks the centre line of its parity).
+
+    Engine A: the 版心 lines of the blocks on the leaves' centre line
+    (_banxin_run).  A thin block on the line that is no title and no number -
+    a section label, the hall's name, a 魚尾 read as a character - goes too
+    once the page's 版心 is found.  A block left with no line goes.  Its page
+    text loses the same lines, found in order; where they cannot all be found,
+    or the blocks no longer spell the page text, engine A is left as it was.
+    Engine B, which gives no place: a line that is one engine A's 版心 lines
+    on the page (variants folded, numerals and all), or a short line holding a
+    title stem and two runs of numerals (粵東文海卷一勅七: the 卷 and the leaf)
+    - not a title with one number, which may be the 卷端 title.
+
+    Returns {"blocks", "draft", "draft2", "dropped": [{"engine", "block"?, "lines"}]}."""
+    stems = set(heads.get("stems") or [])
+    centre = (heads.get("centres") or {}).get(str(scan_page % 2)) if scan_page is not None else None
+    dropped: list[dict[str, Any]] = []
+    drop: dict[int, set[int]] = {}
+    if stems:
+        found = banxin_candidates(blocks, centre)
+        for position, where, indices in found:
+            lines = _lines_of(blocks[position].get("text"))
+            run = _banxin_run(lines, indices, where, stems)
+            if run:
+                drop.setdefault(position, set()).update(run)
+        if drop:
+            for position, where, indices in found:
+                lines = _lines_of(blocks[position].get("text"))
+                if where == "whole" and position not in drop and len(CJK(lines[indices[0]])) <= BANXIN_LABEL_LIMIT:
+                    drop[position] = {indices[0]}
+    kept_blocks: list[dict[str, Any]] = []
+    taken: list[str] = []
+    for position, block in enumerate(blocks):
+        lines = _lines_of(block.get("text"))
+        if position not in drop:
+            kept_blocks.append(dict(block))
+            continue
+        removed = [lines[i] for i in sorted(drop[position])]
+        taken.extend(removed)
+        dropped.append({"engine": "A", "block": position, "lines": removed})
+        rest = [line for i, line in enumerate(lines) if i not in drop[position]]
+        if any(CJK(line) for line in rest):
+            kept_blocks.append(dict(block, text="\n".join(rest).strip("\n")))
+    new_draft = draft
+    if taken:
+        draft_lines = _lines_of(draft)
+        cut: list[int] = []
+        cursor = 0
+        for line in taken:
+            at = next((j for j in range(cursor, len(draft_lines)) if draft_lines[j].strip() == line.strip()), None)
+            if at is None:
+                break
+            cut.append(at)
+            cursor = at + 1
+        candidate = "\n".join(line for j, line in enumerate(draft_lines) if j not in set(cut))
+        spelled = CJK("".join(str(b.get("text") or "") for b in blocks)) == CJK(draft)
+        if len(cut) == len(taken) and (
+                not spelled or CJK("".join(str(b.get("text") or "") for b in kept_blocks)) == CJK(candidate)):
+            new_draft = candidate
+        else:
+            kept_blocks, dropped, taken = [dict(b) for b in blocks], [], []
+    new_draft2 = draft2
+    if draft2 and stems:
+        seen = {variant_fold(CJK(line)) for line in taken}
+        lines2 = _lines_of(draft2)
+        drop2 = []
+        for i, line in enumerate(lines2):
+            chars = CJK(line)
+            if not chars or len(chars) > BANXIN_LINE_LIMIT:
+                continue
+            if variant_fold(chars) in seen or (
+                    _stem_matches(line, stems) and len(re.findall(f"[{LEAF_NUMERALS}]+", chars)) >= 2):
+                drop2.append(i)
+        if drop2:
+            dropped.append({"engine": "B", "lines": [lines2[i] for i in drop2]})
+            new_draft2 = "\n".join(line for i, line in enumerate(lines2) if i not in set(drop2))
+    return {"blocks": kept_blocks, "draft": new_draft, "draft2": new_draft2, "dropped": dropped}
 
 
 # A running head or folio sits at the page boundary; body text does not.  This

@@ -176,7 +176,7 @@ from jyut_ocr.proofread.furniture import (  # noqa: E402
     head_size_matches, in_placed_band, is_furniture_text, is_running_head, label_skeleton,
     learn_heads, learned_band, learned_head_block, learned_heads_seal, learned_leftover,
     learned_record, loop_holds_text, loop_unit_from_tag, looped_blocks, margin_blocks,
-    margin_furniture, needs_placed_stem, non_cjk_text, numeral_forms, numeral_value,
+    margin_furniture, measure_line_heads, needs_placed_stem, non_cjk_text, numeral_forms, numeral_value,
     order_judgement, placed_heads, quarantine_looped_block, readings_dropped, removable_text,
     short_thin, split_folio, stem_windows, top_line, unsupported_reading, _is_furniture,
 )
@@ -1093,6 +1093,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         # not recognise.
         corpus = sorted(drafts.glob("page-*.txt")) or [j.draft_text for j in jobs]
         arguments.furniture = furniture_grams(corpus)
+        # The book's line heads (its 版心: furniture.py, LEAF_NUMERALS), from
+        # engine A's blocks on every page, as the furniture above.
+        arguments.line_heads = measure_line_heads(sorted(drafts.glob("page-*.json"))
+                                                  or [j.draft_json for j in jobs if j.draft_json is not None])
+        if arguments.line_heads:
+            print("  版心 taken out before the merge, title stems: " + "、".join(arguments.line_heads["stems"][:8]), flush=True)
         print(f"  engine preference {arguments.prefer_engine} (from {preference_source}); printed in "
               f"{'simplified' if arguments.simplified_script else 'traditional'} script (the drafts)", flush=True)
         if drafts2 is not None:
