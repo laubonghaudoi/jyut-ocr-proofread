@@ -122,6 +122,42 @@ class BanxinTests(unittest.TestCase):
         self.assertEqual(sorted(x for d in out["dropped"] for x in d["lines"]), sorted(["廣東通志卷十三", "職官上", "聖"]))
         self.assertIn("遼東人", out["draft"])
 
+    def test_a_line_printed_twice_is_cut_from_its_own_block(self) -> None:
+        # A 目錄 heading at the leaf's edge and the 版心 that repeats it: the 版心's
+        # copy is cut, the heading stays, and the page text still matches its blocks.
+        def page(n: int) -> list[dict]:
+            return [
+                line("揚皆德風也以故屬吏亦樂擾咸相戒言無忍負長\n者長者今且以述職行矣天子異日儻親問太守", [0.51, 0.12, 0.30, 0.33]),
+                line("粤東文海卷二十二序圭", [0.49, 0.12, 0.03, 0.26]),
+                line("粵東文海卷二十三目錄", [0.81, 0.56, 0.02, 0.15]),
+                line("懷惠祠集序", [0.70, 0.56, 0.02, 0.10]),
+                line("粵東文海卷二十三目錄", [0.49, 0.56, 0.03, 0.26]),
+                line("饒平縣志序\n送李少偕令嘉興序", [0.20, 0.56, 0.25, 0.33]),
+            ]
+        paths = write_book(self.folder, [page(n) for n in (1, 2, 3)])
+        heads = F.measure_line_heads(paths)
+        blocks = load_blocks(paths[0])
+        out = F.strip_line_heads(blocks, paths[0].with_suffix(".txt").read_text(encoding="utf-8"), None, heads, scan_page=1)
+        self.assertEqual([d["block"] for d in out["dropped"]], [1, 4])
+        self.assertEqual(out["draft"].count("粵東文海卷二十三目錄"), 1)
+        self.assertEqual(CJK("".join(b["text"] for b in out["blocks"])), CJK(out["draft"]))
+
+    def test_engine_b_reading_of_each_banxin_goes_with_its_own_leaf_number(self) -> None:
+        def page(n: int) -> list[dict]:
+            return [
+                line("勅朕受命子人義兼君父思致可封\n之間自有萬邦幾將二紀而刑政或\n粵東文海卷一\n勅\n三", [0.49, 0.12, 0.32, 0.33]),
+                line("故一切還州將矯其弊卿等至彼明\n中外爲隔唯以億兆爲憂頃以天下", [0.17, 0.12, 0.31, 0.33]),
+            ]
+        paths = write_book(self.folder, [page(n) for n in (1, 2, 3)])
+        heads = F.measure_line_heads(paths)
+        draft2 = "粤東文海卷之一\n勅朕受命子人義兼君父思致可封之間自有萬邦\n粤東文海卷一敕老\n故一切還州將矯其弊"
+        out = F.strip_line_heads(load_blocks(paths[0]), paths[0].with_suffix(".txt").read_text(encoding="utf-8"),
+                                 draft2, heads, scan_page=1)
+        self.assertEqual(out["dropped"][0]["lines"], ["粵東文海卷一", "勅", "三"])
+        # Its leaf number misread (老) and 敕 for 勅: still engine B's reading of
+        # that 版心; the 卷端 title (卷之一) is not.
+        self.assertEqual(out["draft2"], "粤東文海卷之一\n勅朕受命子人義兼君父思致可封之間自有萬邦\n故一切還州將矯其弊")
+
     def test_no_banxin_no_change(self) -> None:
         pages = [[line("余性嗜墨向於黃州得三十六丸", [0.2, 0.1, 0.6, 0.3])] for _ in range(4)]
         self.assertEqual(F.measure_line_heads(write_book(self.folder, pages)), {})

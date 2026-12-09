@@ -529,6 +529,11 @@ LEAF_NUMERALS = "".join(sorted(NUMERAL_CHARS | set("廿卅卌")))
 BANXIN_STEM = 4
 BANXIN_PAGE_SHARE = 0.25
 BANXIN_NEAR = 0.75
+# How like engine A's 版心 on the page an engine B line must be to be its
+# reading of it (numerals off, variants folded): 粤東文海卷敕 to 粤東文海卷勅, 0.83.
+BANXIN_B_NEAR = 0.7
+# Characters of the text either side of a 版心 that place engine B's reading of it.
+BANXIN_CONTEXT = 8
 # A 版心 line is short; a section label or the hall's name beside the leaf
 # number shorter still (勅, 職官上, 文畬堂).
 BANXIN_LINE_LIMIT = 16
@@ -715,6 +720,86 @@ def _banxin_run(lines: Sequence[str], indices: Sequence[int], where: str, stems:
     return run
 
 
+def _plain(text: str) -> str:
+    """Characters with the numerals taken off and the variants folded: how two
+    engines' readings of one 版心 are compared."""
+    return variant_fold(_numeral_free(text))
+
+
+def _kept_titles(blocks: Sequence[Mapping[str, Any]], stems: Collection[str]) -> list[str]:
+    """Engine A's lines that hold a title stem and are still in its reading
+    (a 卷端 title, a 目錄 heading): engine B's reading of one is not taken."""
+    return [_plain(line) for block in blocks for line in _lines_of(block.get("text"))
+            if len(CJK(line)) <= BANXIN_LINE_LIMIT + 6 and _stem_matches(line, stems)]
+
+
+def _engine_b_banxin(lines: Sequence[str], groups: Sequence[tuple[Sequence[str], str, str]], kept: Sequence[str],
+                     stems: Collection[str]) -> set[int]:
+    """The indices of engine B's lines that are the page's 版心.  Engine B gives
+    no place, so engine A's 版心 on the page (GROUPS, the lines it dropped from
+    each block) stand for them: for each group the one engine B line most like
+    it (numerals off, variants folded; BANXIN_B_NEAR or more), engine B's
+    reading of that 版心 with whatever leaf number it read (粤東文海卷首姓氏爵里二
+    for 粵東文海卷首姓氏爵里, 粤東文海卷一敕四 for 粵東文海卷一 勅 三); a line that is
+    one of engine A's kept titles (KEPT) is not taken.  A short line with a title
+    stem and two runs of numerals (粵東文海卷一勅七: its 卷 and its leaf) goes
+    with or without engine A.
+
+    Each group comes with engine A's text just before and just after it (the
+    columns either side of the fold): engine B reads the 版心 where its reading
+    crosses the fold too, so a line between the same text is the likelier
+    reading of it than a 卷端 title at the head of the page (BANXIN_CONTEXT)."""
+    candidates = {}
+    for i, line in enumerate(lines):
+        chars = CJK(line)
+        if chars and len(chars) <= BANXIN_LINE_LIMIT + 6 and not any(m in line for m in "。，；："):
+            candidates[i] = _plain(line)
+    drop: set[int] = set()
+    for i, plain in candidates.items():
+        if (_stem_matches(lines[i], stems) and len(CJK(lines[i])) <= BANXIN_LINE_LIMIT
+                and len(re.findall(f"[{LEAF_NUMERALS}]+", CJK(lines[i]))) >= 2):
+            drop.add(i)
+    def like(a: str, b: str) -> float:
+        return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() if a and b else 0.0
+
+    def beside(i: int, step: int) -> str:
+        j = i + step
+        while 0 <= j < len(lines) and not CJK(lines[j]):
+            j += step
+        text = CJK(lines[j]) if 0 <= j < len(lines) else ""
+        return text[-BANXIN_CONTEXT:] if step < 0 else text[:BANXIN_CONTEXT]
+
+    for group, before, after in groups:
+        target = _plain("".join(group))
+        if not target:
+            continue
+        scored = []
+        for i, plain in candidates.items():
+            if i in drop or plain in kept:
+                continue
+            near = like(plain, target)
+            if near >= BANXIN_B_NEAR:
+                scored.append((near + 0.5 * (like(beside(i, -1), CJK(before)[-BANXIN_CONTEXT:])
+                                             + like(beside(i, 1), CJK(after)[:BANXIN_CONTEXT])), i))
+        if scored:
+            drop.add(max(scored)[1])
+    return drop
+
+
+def _group_contexts(blocks: Sequence[Mapping[str, Any]], drop: Mapping[int, set[int]]) -> list[tuple[list[str], str, str]]:
+    """Each block's dropped 版心 lines with engine A's text just before and just
+    after them: the block's own lines, else the blocks either side."""
+    texts = [_lines_of(block.get("text")) for block in blocks]
+    groups = []
+    for position in sorted(drop):
+        lines = texts[position]
+        first, last = min(drop[position]), max(drop[position])
+        before = "".join(lines[:first]) or "".join(texts[position - 1]) if position > 0 else "".join(lines[:first])
+        after = "".join(lines[last + 1:]) or ("".join(texts[position + 1]) if position + 1 < len(texts) else "")
+        groups.append(([lines[i] for i in sorted(drop[position])], before, after))
+    return groups
+
+
 def strip_line_heads(blocks: Sequence[Mapping[str, Any]], draft: str, draft2: str | None,
                      heads: Mapping[str, Any], scan_page: int | None = None) -> dict[str, Any]:
     """Engine A's blocks and page text, and engine B's page text, with the
@@ -727,10 +812,11 @@ def strip_line_heads(blocks: Sequence[Mapping[str, Any]], draft: str, draft2: st
     once the page's 版心 is found.  A block left with no line goes.  Its page
     text loses the same lines, found in order; where they cannot all be found,
     or the blocks no longer spell the page text, engine A is left as it was.
-    Engine B, which gives no place: a line that is one engine A's 版心 lines
-    on the page (variants folded, numerals and all), or a short line holding a
-    title stem and two runs of numerals (粵東文海卷一勅七: the 卷 and the leaf)
-    - not a title with one number, which may be the 卷端 title.
+    Engine B, which gives no place: its reading of each 版心 engine A dropped
+    on the page, and a short line with a title stem and two runs of numerals
+    (_engine_b_banxin) - not a line that is one of engine A's kept titles, nor
+    a title with one number engine A has no 版心 for, which may be the 卷端
+    title.
 
     Returns {"blocks", "draft", "draft2", "dropped": [{"engine", "block"?, "lines"}]}."""
     stems = set(heads.get("stems") or [])
@@ -764,34 +850,38 @@ def strip_line_heads(blocks: Sequence[Mapping[str, Any]], draft: str, draft2: st
             kept_blocks.append(dict(block, text="\n".join(rest).strip("\n")))
     new_draft = draft
     if taken:
+        # Each line of every block found in the page text in turn, so that a
+        # line the page prints twice (a 目錄 title and the 版心 that repeats
+        # it) is cut where its own block has it.
         draft_lines = _lines_of(draft)
-        cut: list[int] = []
+        place: dict[tuple[int, int], int] = {}
         cursor = 0
-        for line in taken:
-            at = next((j for j in range(cursor, len(draft_lines)) if draft_lines[j].strip() == line.strip()), None)
-            if at is None:
+        for position, block in enumerate(blocks):
+            for index, line in enumerate(_lines_of(block.get("text"))):
+                if not line.strip():
+                    continue
+                at = next((j for j in range(cursor, len(draft_lines)) if draft_lines[j].strip() == line.strip()), None)
+                if at is None:
+                    place = {}
+                    break
+                place[(position, index)] = at
+                cursor = at + 1
+            if not place and cursor:
                 break
-            cut.append(at)
-            cursor = at + 1
-        candidate = "\n".join(line for j, line in enumerate(draft_lines) if j not in set(cut))
+        cut = {place.get((position, index)) for position, indices in drop.items() for index in indices
+               if CJK(_lines_of(blocks[position].get("text"))[index])}
+        candidate = "\n".join(line for j, line in enumerate(draft_lines) if j not in cut)
         spelled = CJK("".join(str(b.get("text") or "") for b in blocks)) == CJK(draft)
-        if len(cut) == len(taken) and (
+        if None not in cut and len(cut) == len(taken) and (
                 not spelled or CJK("".join(str(b.get("text") or "") for b in kept_blocks)) == CJK(candidate)):
             new_draft = candidate
         else:
             kept_blocks, dropped, taken = [dict(b) for b in blocks], [], []
     new_draft2 = draft2
     if draft2 and stems:
-        seen = {variant_fold(CJK(line)) for line in taken}
         lines2 = _lines_of(draft2)
-        drop2 = []
-        for i, line in enumerate(lines2):
-            chars = CJK(line)
-            if not chars or len(chars) > BANXIN_LINE_LIMIT:
-                continue
-            if variant_fold(chars) in seen or (
-                    _stem_matches(line, stems) and len(re.findall(f"[{LEAF_NUMERALS}]+", chars)) >= 2):
-                drop2.append(i)
+        drop2 = sorted(_engine_b_banxin(lines2, _group_contexts(blocks, drop) if dropped else [],
+                                        _kept_titles(kept_blocks, stems), stems))
         if drop2:
             dropped.append({"engine": "B", "lines": [lines2[i] for i in drop2]})
             new_draft2 = "\n".join(line for i, line in enumerate(lines2) if i not in set(drop2))
