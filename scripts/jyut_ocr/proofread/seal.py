@@ -24,6 +24,7 @@ from jyut_ocr.core import content_fidelity as _content_fidelity  # noqa: E402
 from jyut_ocr.core import note_markers as _note_markers  # noqa: E402
 from jyut_ocr.proofread import packet_events as _packet_events  # noqa: E402
 from jyut_ocr.proofread import punctuation_fusion as _punctuation_fusion  # noqa: E402
+from jyut_ocr.proofread import adjudicate as _adjudicate  # noqa: E402
 from jyut_ocr.proofread.core import (  # noqa: E402
     DEFAULT_MODEL, ENGINE_A_NAME, ENGINE_B_NAME, MISSING_ENGINE_DOUBT, PageJob, SCHEMA_VERSION,
     facade_attr, punctuation_mode, space_clause_enabled,
@@ -84,6 +85,12 @@ def validate_completion(job: PageJob, expect: Mapping[str, str]) -> tuple[bool, 
             continue
         if provenance.get(key, PROVENANCE_ABSENT_MEANS.get(key)) != value:
             return False, f"provenance {key} differs"
+    # A page sealed before nothingAnswerHeld is current as other legacy seals
+    # are - unless it took a 無 that rule now holds (record_nothing_held):
+    # then printed text may have been deleted, and the page is proofread again.
+    if "nothingAnswerHeld" in legacy and any(
+            _adjudicate.record_nothing_held(entry) for entry in record.get("adjudications") or []):
+        return False, "sealed before nothingAnswerHeld, with a 無 answer that deleted an engine's reading it now keeps"
     # Before mode was explicit, packet always fused and HTTP always split.
     # An old seal with no transport evidence may resume only under auto;
     # explicit experiments must never silently reuse an unknown mode.
@@ -314,6 +321,9 @@ SEALED_ON = {
     "charts": "on", "chartVariants": "on", "chartReview": "doubt", "rebuildLock": "both",
     "markAwareWitness": "on", "rebuildRegion": "on", "gridFollow": "on", "tableEdgeText": "on",
     "rebuiltOrientation": "on", "verdictPropagation": "on", "foldCut": "on",
+    # 2026-12-09: a 無 on a block boundary's crop keeps the reading it would
+    # delete (adjudicate.nothing_answer_held).
+    "nothingAnswerHeld": "on",
 }
 
 

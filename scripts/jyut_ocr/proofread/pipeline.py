@@ -1532,7 +1532,9 @@ def _adjudicate_and_resolve(page: _PageState, merge: _MergeState) -> None:
                 changes.append((slot, {
                     "decision": "textLoss", "rule": "nothing-answer-unconfirmed", **asked["answerSite"],
                     "evidence": {key: cover[key] for key in ("crop", "found", "reading")}}))
-                shown = ("the crop does not show the spot" if cover["found"] != "placed"
+                shown = ("a crop of a block boundary, which may not show the spot (a raised character, a column's head)"
+                         if cover["crop"] == "boundary" else
+                         "the crop does not show the spot" if cover["found"] != "placed"
                          else "read there blind: " + cover["reading"])
                 unconfirmed.append(
                     f"{asked['before'][-4:]}[A {asked['a'][:8] or '-'} / B {asked['b'][:8] or '-'}]"

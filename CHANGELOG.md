@@ -1,5 +1,12 @@
 # 更新摘要
 
+## Unreleased — block 交界裁圖上答「無」唔再刪字：保留引擎讀法，記疑問
+
+- 背景：《廣州大典》首 100 本書，裁決有 71 次答「無」而刪走一個引擎讀到嘅字，大約 40 次刪咗印咗嘅字：欄頂嘅標題（`鄭公酒法` 變 `公酒法`）、抬頭高出版框嘅字（`誥授`、`朝廷`、`奉祖師命`、`聖誕`）、章程每條開頭嘅「一」（三本共 14 個）同條目號（六、七、十）。61 次查到裁圖嘅有 46 次係兩個 block 交界嘅裁圖（`boundary_crop`）；`confirm_nothing` 一向當呢種裁圖「按切法一定包住該位」而唔再盲讀核實，但係重印本嘅欄頂字可以喺上一個 block 範圍之外（抬頭、下一欄頂），裁圖根本見唔到該位，模型就答咗「無」。
+- `scripts/jyut_ocr/proofread/adjudicate.py`：新增 `nothing_answer_held`、`record_nothing_held`。`confirm_nothing` 遇到 block 交界裁圖上嘅「無」，而要刪嘅係淨係一個引擎讀到、另一個引擎喺度乜都冇讀到嘅字（唔係家具、唔係 `figureAt` 數字位、唔係標點規則減剩嘅 stand-in），就保留嗰個讀法，記做 `adjudicator-empty-unconfirmed`（`coverageRead.crop: boundary`），頁面有疑問、`textLoss` 有紀錄；唔使再 call 模型。其他裁圖照舊（估位裁圖照盲讀核實，係用戶 2026-09-27 嘅裁定）。
+- `scripts/jyut_ocr/proofread/pipeline.py`：疑問寫明「a crop of a block boundary, which may not show the spot」。`scripts/jyut_ocr/proofread/seal.py`：`SEALED_ON` 加 `nothingAnswerHeld`；喺呢條規則之前封嘅頁照舊當 legacy current，除非頁面記錄入面有一次而家會保留嘅「無」刪字，咁就唔 current、要重新校（只係受影響嘅頁）。
+- 測試：`tests/test_nothing_held.py`（交界裁圖保留、條目「一」保留、家具照刪、另一引擎讀到數字或者標點規則減剩嘅 stand-in 照刪、其他答案不變、seal 判舊頁失效）。`check_text_loss`、`check_arabic_numerals` 原有行為不變。
+
 ## Unreleased — 版心：按位置同重複量度，合併之前喺兩個引擎嘅讀法入面刪走
 
 - 背景：《廣州大典》每頁印兩葉整葉原書，葉中間係版心（書名、卷次、篇名、葉碼，叢書再加叢書名，例如 `漫堂墨品　三　翠琅玕館叢書`、`粵東文海卷一　勅　五`）。規則一早講明版心要刪，裁決亦答咗「無」，但係刪唔走：引擎 A 將版心寫成版心之前嗰行正文 block 最尾兩三行（`…漱金線` `漫堂墨品` `三翠琅玕館叢書`），或者寫成葉中線上幼長嘅單行 block；book profile 嘅 `runningHeads` 只係數成個 block，量唔到；卷次同葉碼每葉唔同，8-gram 家具亦唔重複；結果 deletion guard 照留引擎 A 讀到嘅版心，寫入正文，有一次仲夾喺句中（`㫄辛[濠堂墨品一翠琅玕館叢書]丑字`）。抽樣 23 頁：引擎 A 讀到版心 15 頁、引擎 B 6 頁、兩個都讀到 5 頁（兩個都讀到嗰啲根本唔會問裁決）。

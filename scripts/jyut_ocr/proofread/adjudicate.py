@@ -902,6 +902,35 @@ def neighbour_copy(answer: str, reading_a: str, reading_b: str, before: str, aft
     return None
 
 
+def nothing_answer_held(deleted: Sequence[str], boundary: bool) -> str | None:
+    """Why 裁決's "nothing is printed here" (無) is not taken over the readings
+    it would delete (DELETED, the engines' readings it leaves out), or None.
+
+    "boundary": the question was shown both edges of a block boundary
+    (boundary_crop), which was taken to hold the spot by how it is cut.  It
+    does not on a reprint whose columns start above the block before them: a
+    character raised above the frame (抬頭: 誥授, 朝廷, 奉祖師命), a title at a
+    column's head (鄭公酒法), an item's number (六, 七, 十).  Measured on
+    廣州大典 (2026-12-09): 46 of the 61 無 answers that deleted an engine's
+    reading were on such a crop, and some 30 of them deleted printed text
+    (among them 14 of the 一 that open the clauses of three 章程).  The
+    reading is kept and a person looks (adjudicator-empty-unconfirmed).  A
+    無 on a crop cut where the spot was estimated is still read blind
+    (confirm_nothing), as the user ruled on 2026-09-27."""
+    if boundary and any(CJK(text) for text in deleted):
+        return "boundary"
+    return None
+
+
+def record_nothing_held(record: Mapping[str, Any]) -> str | None:
+    """nothing_answer_held for a sealed adjudication RECORD: a 無 taken
+    (adjudicator-empty) that deleted what an engine read."""
+    if record.get("resolved_from") != "adjudicator-empty" or CJK(record.get("resolved") or ""):
+        return None
+    return nothing_answer_held([record.get("draft_reading") or "", record.get("writer_reading") or ""],
+                               bool(record.get("boundaryCrop")))
+
+
 def confirm_nothing(client: "Client", crop: bytes | None, seg: Mapping[str, Any],
                     answer: tuple[str, dict[str, Any], dict[str, Any]], max_tokens: int,
                     fallback_engine: str = "A") -> tuple[str, dict[str, Any], dict[str, Any]]:
@@ -925,10 +954,33 @@ def confirm_nothing(client: "Client", crop: bytes | None, seg: Mapping[str, Any]
     (adjudicator-empty-unconfirmed; coverageRead holds what was read).  Not
     for a reading the book's furniture explains (furnitureSides: its running
     head, which 裁決 rightly says is not printed there, may go on any crop),
-    nor for a crop of a whole block, table or page, or of both edges of a
-    block boundary, which hold the spot by how they are cut.
+    nor for a crop of a whole block, table or page, which holds the spot by
+    how it is cut.  A crop of both edges of a block boundary was taken to as
+    well; it does not always, and a 無 there keeps the reading without a
+    blind read (nothing_answer_held).
     """
     piece, record, metrics = answer
+    if record.get("resolved_from") == "adjudicator-empty":
+        # A 無 on a block boundary's crop is not taken (nothing_answer_held):
+        # the reading is kept, unasked, with a doubt.
+        # Only text one engine read where the other read nothing at all: a
+        # figure the other read there (engine A's 1, engine B's 丄 for it, a
+        # bracket) is two readings of one mark, which the 無 settles.
+        held_sides = [side for side in ("a", "b") if CJK(seg[side])
+                      and side not in set(seg.get("furnitureSides") or ()) and CJK(seg[side]) != CJK(piece)
+                      and not str(seg["b" if side == "a" else "a"] or "").strip()]
+        # Nor a reading the mark rule reduced (markReduced): engine B's glyphs
+        # for a bracketed figure (口一丄一 for 。（1）), where what is left is
+        # its stand-in for the figure.
+        held = (nothing_answer_held([seg[side] for side in held_sides], bool(seg.get("boundaryCrop")))
+                if seg.get("figureAt") is None and not (seg.get("markReduced") or {}).get("marks") else None)
+        if held:
+            kept = (seg[held_sides[0]] if len(held_sides) == 1
+                    else (seg["b"] if fallback_engine == "B" else seg["a"]) or seg["a"] or seg["b"])
+            record = dict(record, resolved=kept, resolved_from="adjudicator-empty-unconfirmed", winner="undecided",
+                          answered=piece, coverageRead={"crop": held, "found": "held", "reading": "",
+                                                        "confirmed": False, "transcript": ""})
+            return kept, record, metrics
     coverage = seg.get("coverage")
     if not coverage or record.get("resolved_from") != "adjudicator-empty":
         return answer
