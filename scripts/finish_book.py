@@ -1202,6 +1202,7 @@ KINDS: dict[str, tuple[str, str]] = {
     "moved-placed-once": ("text", "兩個引擎喺唔同位置讀到嘅同一段字，淨係放咗一次"),
     "unsupported-reading": ("text", "一段淨係一個引擎讀到、自己重複嘅字丟咗"),
     "non-cjk-text-not-transcribed": ("text", "冇漢字嘅一頁（西文、數字、算式），引擎讀到字，但轉錄係空，要對圖"),
+    "heads-only-page": ("text", "成頁淨係讀到版心（同頁碼），版心刪走之後封做空白頁，要對圖睇係咪真係冇其他字"),
     "engine-draft-missing": ("text", "呢頁缺咗一個 OCR 引擎嘅底稿，淨係用另一個引擎嘅底稿轉錄，冇第二個讀法互證，要對圖"),
     "single-engine-review": ("text", "成本書得一個 OCR 引擎嘅底稿：冇第二個引擎互證，亦冇做雙引擎修補"),
     "engine-a-loop-dropped": ("text", "引擎 A 一段讀法係循環，嗰度淨係用咗引擎 B"),

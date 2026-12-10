@@ -386,6 +386,38 @@ def _run_fidelity_inventory(page: _PageState) -> None:
             page.inventory = {}
             page.fidelity_doubt("page-inventory", f"no valid inventory answer ({error}); the page is not image-reviewed")
 
+def _strip_heads_only_page(page: _PageState) -> None:
+    """A page whose only text is the book's 版心 (a blank leaf, a map leaf):
+    the 版心 comes out of both readings here, before the blank rule, so the
+    page is sealed blank (_seal_blank_or_uncorroborated) and not failed.
+
+    The merge takes the 版心 out too (_prepare_merge_segments), but after the
+    blank rule had seen the drafts still holding it, so such a page reached
+    the merge with nothing left and failed ("merge produced no text"), every
+    time: in 廣州大典 two leaves of the (康熙)廣東通志 and (同治)南海縣志 kept
+    their whole books from finishing (2026-12-10; engine A read the two page
+    numbers alone, engine B the 版心).  Only a page the strip leaves with no
+    CJK in either reading is taken out here; every other page is stripped
+    in the merge as before.  The page is not clean: a doubt names the 版心
+    taken out, so a person checks it is a leaf with nothing else printed."""
+    line_heads = getattr(page.arguments, "line_heads", None) or {}
+    if not line_heads.get("stems") or page.draft2 is None or not (CJK(page.draft) or CJK(page.draft2)):
+        return
+    stripped = strip_line_heads(load_blocks(page.job.draft_json), page.draft, page.draft2, line_heads,
+                                page.job.scan_page)
+    if not stripped["dropped"] or CJK(stripped["draft"]) or CJK(stripped["draft2"] or ""):
+        return
+    page.draft, page.draft2 = stripped["draft"], stripped["draft2"]
+    page.read_b = page.draft2
+    page.line_heads_dropped.extend(stripped["dropped"])
+    lines = [strip_grounding(line).strip() for drop in stripped["dropped"] for line in drop["lines"]]
+    page.doubts.append({"kind": "heads-only-page", "detail": (
+        "ONLY THE 版心 READ: the engines read nothing on this page but the book's 版心 ("
+        + "; ".join(f"「{line[:24]}」" for line in lines[:4])
+        + "), taken out as furniture, so the page is sealed blank - check it is a leaf with nothing else "
+        "printed on it")})
+
+
 def _seal_blank_or_uncorroborated(page: _PageState) -> dict[str, Any] | None:
     """Detect blank or uncorroborated pages and seal them without merging."""
     # A page carrying no text either engine can corroborate.  Two shapes:
@@ -456,6 +488,8 @@ def _seal_blank_or_uncorroborated(page: _PageState) -> dict[str, Any] | None:
             # Kept, not dropped: if this judgement is ever wrong, the text is
             # still here to recover.
             "discardedOnBlankPage": page.unsupported[:2000] if page.unsupported else "",
+            # A page whose only text was the 版心 (_strip_heads_only_page).
+            **({"lineHeadsDropped": page.line_heads_dropped} if page.line_heads_dropped else {}),
             "adjudications": [],
             # Each edit a fidelity review made (switch --content-fidelity).
             **({"decisionChanges": page.decision_changes} if page.decision_changes else {}),
@@ -3920,6 +3954,7 @@ def _proofread_page_inner(
         reviewing=fidelity_on,
     )
     _prepare_engine_drafts(page)
+    _strip_heads_only_page(page)
     _run_fidelity_inventory(page)
     early_record = _seal_blank_or_uncorroborated(page)
     if early_record is not None:
