@@ -47,6 +47,23 @@ class RepeatedPassageTests(unittest.TestCase):
         self.assertEqual(cut, head + passage + "\n\n下一段。\n")
         self.assertEqual(cuts[0]["unitCharacters"], 300)
 
+    def test_a_loop_of_lines_keeps_the_line_break_after_it(self):
+        # Copies on lines of their own, the run reaching back to the break
+        # before the first: the last break, before the next page's marker or
+        # the next line, stays (2026-12-11: the marker was glued to the kept
+        # copy and finalize_page_markers.py refused the book).
+        line = "".join(chr(0x7000 + 3 * i) for i in range(185))
+        for after in ("<!-- page_288 -->\n\n下頁。\n", "下一段。\n"):
+            text = "<!-- page_287 -->\n\n前文。\n" + ("\n" + line) * 5 + "\n" + after
+            cut, cuts = residue.cut_repeated_passages(text)
+            self.assertEqual(cut, "<!-- page_287 -->\n\n前文。\n\n" + line + "\n" + after)
+            self.assertEqual(len(cuts), 1)
+            self.assertEqual(cuts[0]["cutCharacters"], 4 * (len(line) + 1))
+        text = "<!-- page_287 -->\n\n前文。\n" + ("\n" + line) * 5 + "\n<!-- page_288 -->\n\n下頁。\n"
+        cleaned, record = residue.clean(text)
+        self.assertIn(line + "\n<!-- page_288 -->\n", cleaned)
+        self.assertEqual(len(record["loops"]), 1)
+
     def test_what_stays(self):
         two = "前文。" + PASSAGE * 2 + "後文。"                       # two copies: printed twice
         runs = "□" * 300 + "〇" * 300 + "同右" * 200 + "……" * 200   # short units, no passage

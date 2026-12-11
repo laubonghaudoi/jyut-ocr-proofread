@@ -192,9 +192,18 @@ def cut_repeated_passages(text: str) -> tuple[str, list[dict[str, Any]]]:
     cuts = []
     out, at = [], 0
     for loop in repeated_passages(text):
-        keep = loop["start"] + loop["period"]
+        unit = text[loop["start"]:loop["start"] + loop["period"]]
+        # A unit that starts with the line break between its copies (the
+        # run reaches back to the break before the first copy) counts as a
+        # last partial copy the break before the line after the loop: the
+        # copy kept takes its break along, so that line keeps a line of its
+        # own.  Without it the next page's marker was glued to the kept copy
+        # and finalize_page_markers.py refused the book (a gazetteer of 326
+        # pages, 2026-12-11: a notice of 185 characters five times, to the
+        # page's end), and any other next line was joined to it.
+        lead = len(unit) - len(unit.lstrip())
+        keep = loop["start"] + lead + loop["period"]
         out.append(text[at:keep])
-        unit = text[loop["start"]:keep]
         cuts.append({"page": _page_at(markers, loop["start"]), "copies": loop["copies"],
                      "unitCharacters": loop["period"], "cutCharacters": loop["end"] - keep,
                      "passage": " ".join(unit.split())[:40]})
