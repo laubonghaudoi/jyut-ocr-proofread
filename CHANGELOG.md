@@ -1,5 +1,12 @@
 # 更新摘要
 
+## Unreleased — 有底稿做提示而模型答唔出：淨係對頁圖再轉錄一次，記疑問，唔再「writer returned empty output」失敗
+
+- 背景：《廣州大典》GZDD011526001《古經解彙函附小學彙函(四)》第 405 頁（《廣韻》，一頁兩葉，字細而密）。引擎 B 嗰頁回覆 HTTP 500（`does not match the expected peg-native format`），冇底稿；引擎 A 讀咗 56 個字之後寫「鵲 鳥」501 次，然後先讀下葉。頁面走轉錄，底稿做提示，模型四級 effort 都將 16,000 token 用晒喺推理、答案係空（`finish_reason length`），`writer returned empty output`；重試幾多次都一樣，成本書（518 頁）完成唔到。實測：成份底稿做提示，四級共 64,000 token 都冇答案；剪走「鵲 鳥」個圈再做提示，一樣冇答案；唔俾提示淨係俾頁圖，兩次都轉錄到成頁（16,000 同 48,000 token 上限各一次）。
+- `scripts/jyut_ocr/proofread/pipeline.py`：`_transcribe_page` 有提示而答案係空（頁上有漢字），就淨係對住頁圖再問一次（同一個 writer prompt，冇底稿）；有答案就照用，記 `transcribed-without-hint` 疑問（冇引擎讀法對照，要對圖），頁面唔係 clean。兩次都冇答案照舊 `writer returned empty output` 失敗。有提示答到嘅頁唔郁。冇加 `SEALED_ON`：以前呢種頁一定失敗，冇封過。
+- `scripts/finish_book.py` 加 `transcribed-without-hint` 嘅中文說明；`references/long-book-workflow.md` 記低呢種疑問。
+- 測試：`tests/test_writer_without_hint.py`（有提示答空就淨係俾圖再問、疑問、seal current；有提示答到唔再問；兩次都空照舊失敗）。
+
 ## Unreleased — 迴圈同館藏章唔再入定稿；疑問清單頂列〈要先核嘅頁〉；`--all` 先留作答紀錄
 
 - 背景：一個文獻庫用本技能（B 套，本機模型校對）機校 19 冊民國書刊，之後逐冊人手精校，將錯分類：機校稿讀錯字約 1.7%，但成段嘅結構錯多好多。最大一單係一本 1946 年期刊第 5 頁：引擎 B 回覆去到 token 上限截斷，截斷之前將一段 755 字寫咗十一次；`find_loops` 淨係認 200 字以內嘅單位，所以成段截斷讀法照合併，兩個引擎對唔上變咗讀序衝突，成頁淨用引擎 B 嘅讀法，十一份重複同引擎 B 寫嚟代晒全頁標點嘅 190 個「〇」一齊入咗定稿。技能有記疑點，但係 276 行入面嘅一行，B 套冇人睇。另外 19 冊合共 1,301 字係掃描來源圖書館嘅浮水印同館藏章。量全庫 4,135 份交付稿：前後相連重複三次以上嘅長段 171 本書 273 處、多出約 31 萬字；浮水印同館藏章 435 本書 844 處。`clean_book.py --all` 刪咗工作夾，事後分唔到錯係引擎、對齊定係校對模型造成。

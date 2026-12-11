@@ -86,7 +86,7 @@ A 套佢一樣出 packet 題（exit `10`）；B 套經 http 問模型。`--worke
 每頁按情況走一條路，`mode` 記入 seal：
 
 - **merge**（兩個引擎都有字）：對齊兩份底稿；一致嘅字唔問，分歧（唔係異體）裁圖問校對者（裁決，「字: …」）；逐段數標點（census）同加標點（按 `--punctuation-mode` 一次問晒或者分開問），唔准改字；之後補讀同排版（段落、標題、表格），排版結果要過字元守門（`verify_characters`、刪字檢查）；被拒就重試一次，再唔得就用退返嘅版本加疑點。排版唔准加標點（除咗編號括號）；不過引擎格仔唔收嘅表（`tablesRejected`）冇逐段加標點，由排版對住頁圖寫，表入面兩個引擎都喺同一位讀到嘅標點（例如列舉嘅「、」、表頭嘅括號）准寫喺佢寫嘅表入面，每個最多兩個引擎讀到嘅次數，記入 seal 嘅 `tableMarksAllowed`；表外正文照舊一個都唔准加。排版步收到嘅文字原文記入 seal 嘅 `structureInput`（`text`、`characters`、`sha256`；超過兩萬字淨留頭兩萬字，記 `truncated`），排版有冇漏嘢可以直接對。
-- **transcribe**：得一份底稿（`--single-engine`、缺引擎 A、加咗 `--allow-missing-engine-b` 而缺引擎 B、引擎 B 截斷而且一開始就重複到底、冇漢字但有西文或者數字嘅頁）：對住頁圖轉錄，底稿做提示。
+- **transcribe**：得一份底稿（`--single-engine`、缺引擎 A、加咗 `--allow-missing-engine-b` 而缺引擎 B、引擎 B 截斷而且一開始就重複到底、冇漢字但有西文或者數字嘅頁）：對住頁圖轉錄，底稿做提示（有提示模型答唔出，就淨係對頁圖再問一次，記 `transcribed-without-hint`）。
 - **merge-order-conflict**：兩個引擎嘅閱讀次序對唔上（例如直排題名頁一個引擎亂咗欄序），逐字對齊冇意義，成頁用偏好嗰個引擎嘅讀法。
 - **blank-page**：兩個引擎都冇字（或者淨係頁碼、書眉；或者淨係全書量到嘅版心，合併之前先刪走，記 `heads-only-page`），唔問就封空頁；一個引擎讀出一大段自己重複、另一個冇見過嘅字，當冇支持丟咗，記 `unsupported-reading`。開咗 `--content-fidelity on` 而清點話有內容，就改走 **image-recovery**：對住整頁原圖補讀同覆核。
 
@@ -273,6 +273,7 @@ ATX 標題放喺收尾 `#` 之前，硬換行放喺行尾兩個空格或者 `\` 
 - `non-cjk-text-not-transcribed`：冇漢字嘅一頁（西文、數字、算式），引擎讀到字但轉錄係空。要補就對嗰頁 `--overwrite --pages N` 重做或者手補。
 - `heads-only-page`：成頁淨係讀到全書量到嘅版心（同頁碼），版心刪走之後兩個引擎都冇漢字，封做空白頁（`lineHeadsDropped` 記住刪咗乜）。通常係空葉或者圖葉；對圖見到有其他字，就對嗰頁 `--overwrite --pages N` 重做或者手補。
 - `engine-draft-missing`：嗰頁缺引擎 A 嘅底稿（或者加咗 `--allow-missing-engine-b` 而缺引擎 B 嘅），淨用另一個轉錄；`single-engine-review`：成本書得一個引擎。補返底稿之後嗰頁報 blocked，要 `--overwrite --pages N`。
+- `transcribed-without-hint`：成頁得一份底稿（另一個引擎冇底稿），用佢做提示模型答唔出（每級 effort 都用晒 token 喺推理），改為淨係對住頁圖再轉錄一次；冇引擎讀法對照，要對圖。可以對嗰頁重新 OCR，再 `--overwrite --pages N`。
 - `engine-a-loop-dropped`：引擎 A 一段讀法係循環，嗰度淨用引擎 B。
 - `engine-b-truncated`：引擎 B 嗰頁回覆截斷咗。佢開始不停重複之前讀到嘅字照當第二份讀法合併（重複嗰段唔合併，疑點講喺第幾個字截），之後嘅字淨係引擎 A 讀到；淨係佢讀到嘅字，裁決話冇印或者讀少啲都照收（D16 唔保護）；裁決答案係佢讀法嘅一部分，而引擎 A 喺嗰度嘅讀法同答案冇一個字相同，引擎 A 嘅讀法都唔留，照寫答案（`cutOffReadingAnswered`，成頁搵唔返嗰段字就有 `reading-dropped` 疑點）；截完剩唔夠十個字先唔合併，嗰頁由頁圖轉錄。可以對嗰頁加大 `--max-tokens` 重新 OCR，再 `--overwrite` 重新校對。
 - `content-fidelity-unresolved`：（`--content-fidelity on`）清點、補讀或者覆核定唔到，嗰頁照封。

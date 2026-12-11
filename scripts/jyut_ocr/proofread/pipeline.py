@@ -522,13 +522,34 @@ def _transcribe_page(page: _PageState) -> None:
             f"OCR 底稿 B（提示，非權威）：\n---\n{page.draft2}\n---\n\n")
     space_clause = space_clause_enabled(page.arguments)
     writer_system = WRITER_SYSTEM_SPACE_CLAUSE if space_clause else WRITER_SYSTEM
-    page.writer_text, page.last_message = page.client.ask_answering(
-        writer_system, hint + "睇頁圖，輸出呢一頁嘅忠實 Markdown 轉錄。",
-        page.render_bytes, page.arguments.max_tokens, kind="writer")
-    page.add(page.last_message)
-    page.writer_text = strip_fence(page.writer_text)
-    if space_clause and page.writer_text:
-        page.writer_text = restore_clause_spaces("", page.writer_text, whole_page=True)
+    ask = "睇頁圖，輸出呢一頁嘅忠實 Markdown 轉錄。"
+
+    def write(prompt: str) -> str:
+        text, page.last_message = page.client.ask_answering(
+            writer_system, prompt, page.render_bytes, page.arguments.max_tokens, kind="writer")
+        page.add(page.last_message)
+        text = strip_fence(text)
+        if space_clause and text:
+            text = restore_clause_spaces("", text, whole_page=True)
+        return text
+
+    page.writer_text = write(hint + ask)
+    if not page.writer_text and not page.non_cjk:
+        # Asked once more with the image alone.  Measured on 廣州大典
+        # GZDD011526001 p.405 (廣韻, two leaves of small dense type; engine B's
+        # reply an HTTP 500): engine A read 56 characters, wrote 「鵲 鳥」 501
+        # times, then read the lower leaf.  With that draft as its hint the
+        # writer spent every effort rung's tokens reasoning and answered
+        # nothing, on every retry, and the book could not finish; with the
+        # loop cut from the hint, the same.  With no hint it transcribed the
+        # page, twice in two asks.  A doubt says so: no engine's reading
+        # checks the page.
+        page.writer_text = write(ask)
+        if page.writer_text:
+            page.doubts.append({"kind": "transcribed-without-hint", "detail": (
+                f"NO HINT: with the OCR draft ({len(CJK(page.draft))} characters) as its hint the writer "
+                "answered nothing, so the page was transcribed from the image alone and no engine's "
+                "reading checks it - check it against the image")})
     if not page.writer_text and not page.non_cjk:
         raise ProofreadError("writer returned empty output")
     if not page.writer_text:
