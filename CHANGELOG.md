@@ -5,6 +5,7 @@
 - 背景：用 `residue.py` 清理文獻庫已有嘅 561 份機校正文之前抽檢命中，見到館藏章下一行嘅「中華民國二十四年九月」（版權頁嘅出版日期）當咗日期章刪走；另外 736 份 12 月之後交付嘅正文帶 `<!-- scan N -->`，章行行尾有記號就判斷唔到。
 - `scripts/jyut_ocr/finish/residue.py`：館藏章之後嗰行，日期用普通數字（`ORDINARY_DATE`）就唔刪，日期章淨認大寫數字（捌拾陸年）；判斷之前先除走頁碼記號，成行刪走嗰陣記號移去上一行行尾（`_carry_marks`），剝走記號之後同原文一致。
 - 測試：`tests/test_residue.py` 新增兩個案例。
+
 ## Unreleased — 有底稿做提示而模型答唔出：淨係對頁圖再轉錄一次，記疑問，唔再「writer returned empty output」失敗
 
 - 背景：《廣州大典》GZDD011526001《古經解彙函附小學彙函(四)》第 405 頁（《廣韻》，一頁兩葉，字細而密）。引擎 B 嗰頁回覆 HTTP 500（`does not match the expected peg-native format`），冇底稿；引擎 A 讀咗 56 個字之後寫「鵲 鳥」501 次，然後先讀下葉。頁面走轉錄，底稿做提示，模型四級 effort 都將 16,000 token 用晒喺推理、答案係空（`finish_reason length`），`writer returned empty output`；重試幾多次都一樣，成本書（518 頁）完成唔到。實測：成份底稿做提示，四級共 64,000 token 都冇答案；剪走「鵲 鳥」個圈再做提示，一樣冇答案；唔俾提示淨係俾頁圖，兩次都轉錄到成頁（16,000 同 48,000 token 上限各一次）。
