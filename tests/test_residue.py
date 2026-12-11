@@ -85,6 +85,22 @@ class LibraryStampTests(unittest.TestCase):
                 "國家圖書館 National Library\n")                        # with words of its own
         self.assertEqual(residue.library_stamps(kept), (kept, []))
 
+    def test_a_colophon_date_after_a_stamp_stays(self):
+        # A date in the ordinary figures is the book's, even right under a stamp.
+        text = "國家圖書館\n中華民國二十四年九月\n\n正文。\n"
+        cut, cuts = residue.library_stamps(text)
+        self.assertEqual(cut, "中華民國二十四年九月\n\n正文。\n")
+        self.assertEqual([c["text"] for c in cuts], ["國家圖書館"])
+
+    def test_page_marks_on_a_line_that_goes_are_kept(self):
+        from jyut_ocr.core.ocr_markdown import strip_scan_marks
+        text = ("正文最後一句。\n\n國立中央圖書館台灣分館<!-- scan 2 -->\n\n# 書名\n\n"
+                "由國家圖書館數位化、典藏<!-- scan 3 -->\n\n下頁正文。\n")
+        cut, cuts = residue.library_stamps(text)
+        self.assertEqual(cut, "正文最後一句。<!-- scan 2 -->\n\n# 書名<!-- scan 3 -->\n\n下頁正文。\n")
+        self.assertEqual(len(cuts), 2)
+        self.assertEqual(strip_scan_marks(cut), "正文最後一句。\n\n# 書名\n\n下頁正文。\n")
+
 
 class FinishTests(unittest.TestCase):
     def test_the_finish_cuts_lists_and_warns(self):

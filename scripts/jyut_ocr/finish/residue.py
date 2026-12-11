@@ -46,7 +46,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from jyut_ocr.core.ocr_markdown import PAGE_MARKER_RE
+from jyut_ocr.core.ocr_markdown import PAGE_MARKER_RE, SCAN_MARK_RE
 
 REPEAT_UNIT_MIN = 50
 REPEAT_UNIT_MAX = 8000
@@ -83,6 +83,11 @@ STAMP_FILLER = re.compile(rf"[\s{FIGURES}.．·•:：,，、。;；\-—–()�
 # figures a date stamp prints (捌拾陸年玖月拾叁日), none of the ordinary ones.
 STAMP_DATE = re.compile(r"^中華民國[零〇壹貳贰叁參叄肆伍陸陆柒捌玖拾佰廿卅]+年(?:[零〇壹貳贰叁參叄肆伍陸陆柒捌玖拾廿卅]+月?)?"
                         r"(?:[零〇壹貳贰叁參叄肆伍陸陆柒捌玖拾廿卅]+日?)?$")
+# A date in the ordinary figures (中華民國二十四年九月): the book's own - a
+# colophon's, a document's - even on the line after a stamp.  Measured on the
+# library's texts: one such line followed a library stamp, the printing date
+# of the colophon below it.
+ORDINARY_DATE = re.compile(r"中華民國[〇零一二三四五六七八九十廿卅0-9０-９]+年")
 LINE_MARKUP = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]*)?")
 
 
@@ -207,11 +212,28 @@ def _stamp_line(line: str, strong: bool = True) -> bool:
     body = LINE_MARKUP.sub("", line).strip()
     if not body or (strong and not STAMP_STRONG.search(body)) or not STAMP_TOKEN.search(body):
         return False
+    if not strong and ORDINARY_DATE.search(body):
+        return False
     return not STAMP_FILLER.sub("", STAMP_TOKEN.sub("", body))
 
 
 def _stamp_date(line: str) -> bool:
     return bool(STAMP_DATE.match(re.sub(r"\s+", "", LINE_MARKUP.sub("", line))))
+
+
+def _carry_marks(out: list[str], marks: str) -> None:
+    """MARKS (the <!-- scan N --> of a line taken out) at the end of the last
+    line of OUT that holds text, where the page marks stand (the end of a
+    page's last line); on a line of their own when there is none."""
+    if not marks:
+        return
+    for back in range(len(out) - 1, -1, -1):
+        line = out[back]
+        bare = line.rstrip("\r\n")
+        if bare.strip() and not PAGE_MARKER_RE.match(bare):
+            out[back] = bare + marks + line[len(bare):]
+            return
+    out.append(marks + "\n")
 
 
 def library_stamps(text: str) -> tuple[str, list[dict[str, Any]]]:
@@ -220,7 +242,8 @@ def library_stamps(text: str) -> tuple[str, list[dict[str, Any]]]:
     line of its own next to one (STAMP_DATE: blank lines between) - and one
     record per cut: page and what went.  Where a whole line goes, the blank
     line after it goes too when one stands before it: paragraphs stay one
-    blank line apart."""
+    blank line apart.  A page mark (<!-- scan N -->) on a line that goes is
+    kept, at the end of the line before (_carry_marks)."""
     out: list[str] = []
     cuts: list[dict[str, Any]] = []
     page = None
@@ -242,23 +265,30 @@ def library_stamps(text: str) -> tuple[str, list[dict[str, Any]]]:
             out.append(line)
             after_stamp = False
             continue
-        if _stamp_line(bare, strong=not after_stamp) or (after_stamp and _stamp_date(bare)):
+        marks = "".join(m.group(0) for m in SCAN_MARK_RE.finditer(bare))
+        plain = SCAN_MARK_RE.sub("", bare)
+        if _stamp_line(plain, strong=not after_stamp) or (after_stamp and _stamp_date(plain)):
             # A stamp's date just before it, on a line of its own, goes too.
             back = len(out) - 1
             while back >= 0 and not out[back].strip():
                 back -= 1
-            if back >= 0 and _stamp_date(out[back]) and not PAGE_MARKER_RE.match(out[back].rstrip("\r\n")):
-                cuts.append({"page": page, "kind": "stamp", "text": out[back].strip()})
-                del out[back:back + 2 if back + 1 < len(out) and not out[back + 1].strip() else back + 1]
-            cuts.append({"page": page, "kind": "stamp", "text": bare.strip()})
+            if back >= 0 and not PAGE_MARKER_RE.match(out[back].rstrip("\r\n")):
+                before = out[back].rstrip("\r\n")
+                if _stamp_date(SCAN_MARK_RE.sub("", before)):
+                    cuts.append({"page": page, "kind": "stamp", "text": SCAN_MARK_RE.sub("", before).strip()})
+                    del out[back:back + 2 if back + 1 < len(out) and not out[back + 1].strip() else back + 1]
+                    _carry_marks(out, "".join(m.group(0) for m in SCAN_MARK_RE.finditer(before)))
+            cuts.append({"page": page, "kind": "stamp", "text": plain.strip()})
+            _carry_marks(out, marks)
             after_stamp = cut = True
             continue
         after_stamp = False
-        if WATERMARK.search(bare):
+        if WATERMARK.search(plain):
             left = WATERMARK.sub("", bare)
             cuts.append({"page": page, "kind": "watermark",
-                         "text": " ".join(m.group(0) for m in WATERMARK.finditer(bare))})
-            if not LINE_MARKUP.sub("", left).strip():
+                         "text": " ".join(m.group(0) for m in WATERMARK.finditer(plain))})
+            if not LINE_MARKUP.sub("", SCAN_MARK_RE.sub("", left)).strip():
+                _carry_marks(out, marks)
                 cut = True
                 continue
             line = left.rstrip() + line[len(bare):]
