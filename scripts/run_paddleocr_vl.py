@@ -117,6 +117,8 @@ PIPELINE_MODELS: dict[str, tuple[tuple[str, tuple[str, ...]], tuple[str, tuple[s
              ("PP-DocLayoutV3", ("PP-DocLayoutV3",))),
     "v1.6": (("PaddleOCR-VL-1.6-0.9B", ("PaddleOCR-VL-1.6",)),
              ("PP-DocLayoutV3", ("PP-DocLayoutV3",))),
+    "v1.8": (("PaddleOCR-VL-1.8-0.9B", ("PaddleOCR-VL-1.8",)),
+             ("PP-DocLayoutV4", ("PP-DocLayoutV4",))),
 }
 WEIGHT_PATTERNS = ("*.safetensors", "*.pdiparams")
 WORKER_LOG_TAIL_LINES = 20
@@ -826,6 +828,29 @@ def model_dir_problem(path: Path, model_name: str) -> str | None:
     return None
 
 
+def infer_pipeline_version(vl_dir: Path | None) -> str:
+    """Which pipeline version the configured weights folder holds.
+
+    The installer pins the folders, so the version follows the weights: pointing
+    --vl-model-dir at PaddleOCR-VL-1.8 needs no extra variable, and a folder of
+    1.6 weights keeps reading as v1.6."""
+    if vl_dir is not None:
+        try:
+            config = (vl_dir / "inference.yml").read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            config = ""
+        names = re.findall(r"^\s*model_name:\s*['\"]?([^'\"\s#]+)", config, re.M)
+        for version, models in PIPELINE_MODELS.items():
+            if models[0][0] in names:
+                return version
+    return "v1.6"
+
+
+def default_server_model(pipeline_version: str) -> str | None:
+    models = PIPELINE_MODELS.get(pipeline_version)
+    return models[0][1][0] if models else None
+
+
 def resolve_weights(pipeline_version: str, vl_dir: Path | None,
                     layout_dir: Path | None) -> dict[str, dict[str, str]]:
     """The local folders of the two models PIPELINE_VERSION loads.
@@ -997,15 +1022,19 @@ def build_parser() -> argparse.ArgumentParser:
         dest="interpreter",
         help="interpreter that has PaddleOCR installed (or set PADDLEOCR_PYTHON)",
     )
-    parser.add_argument("--pipeline-version", default="v1.6")
+    parser.add_argument("--pipeline-version",
+                        default=os.environ.get("OCR_PADDLE_PIPELINE_VERSION") or None,
+                        help="PaddleOCR-VL pipeline version (or OCR_PADDLE_PIPELINE_VERSION; unset, "
+                             "the version of the weights in --vl-model-dir)")
     parser.add_argument("--vl-backend", choices=("native", MLX_BACKEND, *SERVER_BACKENDS),
                         default=os.environ.get("OCR_PADDLE_VL_BACKEND", "native"),
                         help="VL inference backend (or OCR_PADDLE_VL_BACKEND; default native); "
                              "sglang-server/vllm-server: an OpenAI-compatible server you run, at --vl-server-url")
     parser.add_argument("--vl-server-url", default=os.environ.get(SERVER_URL_ENV),
                         help=f"the VL server's OpenAI base URL, e.g. http://127.0.0.1:31500/v1 (or {SERVER_URL_ENV})")
-    parser.add_argument("--vl-server-model", default=os.environ.get(SERVER_MODEL_ENV, "PaddleOCR-VL-1.6"),
-                        help=f"the model name the VL server serves (or {SERVER_MODEL_ENV}; default PaddleOCR-VL-1.6)")
+    parser.add_argument("--vl-server-model", default=os.environ.get(SERVER_MODEL_ENV) or None,
+                        help=f"the model name the VL server serves (or {SERVER_MODEL_ENV}; default follows "
+                             "the pipeline weights)")
     parser.add_argument("--vl-server-revision", default=os.environ.get(SERVER_REVISION_ENV),
                         help=f"caller-declared deployment revision of the VL server (or {SERVER_REVISION_ENV}); "
                              "change it after the server's weights or runtime change")
@@ -1070,6 +1099,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     parser = build_parser()
     arguments = parser.parse_args(argv)
+    if not arguments.pipeline_version:
+        arguments.pipeline_version = infer_pipeline_version(
+            Path(arguments.vl_model_dir).expanduser() if arguments.vl_model_dir else None)
+    if not arguments.vl_server_model:
+        arguments.vl_server_model = default_server_model(arguments.pipeline_version)
     exit_on_sigterm()
     started_wall = time.monotonic()
     started_at = utc_now()

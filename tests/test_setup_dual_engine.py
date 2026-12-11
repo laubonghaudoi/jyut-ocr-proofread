@@ -103,7 +103,7 @@ class LockTests(unittest.TestCase):
         paddle = LOCK["paddle"]
         self.assertEqual(paddle["paddle_version"], "3.3.1")
         self.assertEqual({item["distribution"]: item["version"] for item in paddle["packages"]},
-                         {"paddleocr": "3.7.0", "paddlex": "3.7.2"})
+                         {"paddleocr": "3.8.0", "paddlex": "3.8.0"})
         self.assertEqual(next(item for item in paddle["packages"] if item["distribution"] == "paddleocr")["extras"],
                          ["doc-parser"])
         self.assertTrue(all(item["sha256"] for item in paddle["cpu_wheels"]))
@@ -113,11 +113,11 @@ class LockTests(unittest.TestCase):
                          {("cu130", "580"), ("cu129", "575.51.03"), ("cu126", "560.28.03"), ("cu118", "520.61.05")})
         # The revisions this machine family already caches, so existing drafts stay comparable.
         self.assertEqual({model["name"]: model["revision"] for model in paddle["models"]},
-                         {"PaddleOCR-VL-1.6": "c5630abae1d940eafe0697512a0325494b02ab42",
-                          "PP-DocLayoutV3": "7b48a7566925fa464281f930c58eee04fe2c862a"})
+                         {"PaddleOCR-VL-1.8": "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5",
+                          "PP-DocLayoutV4": "d77d29861881a39d6ca2585a586c34d8e0caffb1"})
         weights = {item["name"]: item["sha256"] for model in paddle["models"] for item in model["files"]}
-        self.assertEqual(weights["model.safetensors"], "85a479d506a11e724e7285d395c551be69f41dbc16b6342d3cacfb189aed71db")
-        self.assertEqual(weights["inference.pdiparams"], "70bd316b0582769ec968829fd1feb1a6a58b7c941b938327e551b6b12b45c137")
+        self.assertEqual(weights["model.safetensors"], "f81de9c1db9fa5efcc0e7b330ae139303293706c071bbaeea2b0e8cd21c66b61")
+        self.assertEqual(weights["inference.pdiparams"], "7d05848c1c8639b11c550b3579c46050079489d1dceb236e84c373ba29cbcc8b")
         runtime = LOCK["runtime"]
         self.assertEqual((runtime["tag"], runtime["commit"]), ("b10969", "391fac16460f15233a7740550d858ac96df3419d"))
         names = {item["name"] for item in runtime["prebuilt"]}
@@ -268,9 +268,9 @@ class LockTests(unittest.TestCase):
             dist(folder, *paddle, "numpy>=1.21", "opt_einsum==3.3.0", "setuptools; python_version >= \"3.12\"",
                  *([f"cuda-python==13.0.3; {here}", f"nvidia-cudnn-cu13==9.13.0.50; {here}",
                     'nvidia-cuda-runtime-cu12==12.9.37; platform_system == "Windows"'] if gpu_build else []))
-            dist(folder, "paddleocr", "3.7.0", "paddlex[ocr-core]<3.8.0,>=3.7.0", "PyYAML>=6",
-                 'paddlex[ocr]<3.8.0,>=3.7.0; extra == "doc-parser"')
-            dist(folder, "paddlex", "3.7.2", "numpy<2.4,>=1.24", "PyYAML==6.0.2",
+            dist(folder, "paddleocr", "3.8.0", "paddlex[ocr-core]<3.9.0,>=3.8.0", "PyYAML>=6",
+                 'paddlex[ocr]<3.9.0,>=3.8.0; extra == "doc-parser"')
+            dist(folder, "paddlex", "3.8.0", "numpy<2.4,>=1.24", "PyYAML==6.0.2",
                  'opencv-contrib-python==4.10.0.84; extra == "ocr-core"', 'einops; extra == "ocr"')
             for name, version, *requires in (("numpy", "2.3.5"), ("pyyaml", "6.0.2"), ("setuptools", "84.0.0"),
                                              ("opencv-contrib-python", "4.10.0.84", "numpy>=1.21"),
@@ -906,8 +906,8 @@ class PythonTests(Case):
 
 def probe(distribution="paddlepaddle-gpu", cuda="13.0", archs=(75, 80, 86, 90, 100, 103, 120), **versions):
     dists = {distribution: {"version": versions.get("paddle", "3.3.1"), "cuda": cuda, "archs": list(archs)},
-             "paddleocr": {"version": versions.get("paddleocr", "3.7.0")},
-             "paddlex": {"version": versions.get("paddlex", "3.7.2")}}
+             "paddleocr": {"version": versions.get("paddleocr", "3.8.0")},
+             "paddlex": {"version": versions.get("paddlex", "3.8.0")}}
     return {"python": [3, 12, 12], "dists": dists}
 
 
@@ -931,7 +931,7 @@ class PaddleEnvironmentTests(Case):
         self.assertIsNone(setup.paddle_mismatch(probe(), plan, LOCK, gpu()))
         self.assertIn("not paddlepaddle-gpu", setup.paddle_mismatch(probe(distribution="paddlepaddle"), plan, LOCK, gpu()))
         self.assertIn("paddlepaddle-gpu==3.3.1", setup.paddle_mismatch(probe(paddle="3.2.1"), plan, LOCK, gpu()))
-        self.assertIn("paddleocr==3.7.0", setup.paddle_mismatch(probe(paddleocr="3.6.0"), plan, LOCK, gpu()))
+        self.assertIn("paddleocr==3.8.0", setup.paddle_mismatch(probe(paddleocr="3.6.0"), plan, LOCK, gpu()))
         self.assertIn("driver", setup.paddle_mismatch(probe(), plan, LOCK, gpu(driver="576.02")))
         self.assertIn("kernels", setup.paddle_mismatch(probe(archs=(80, 86, 90)), plan, LOCK, gpu()))
         self.assertIsNone(setup.paddle_mismatch(probe(cuda="12.6", archs=(80, 86)), plan, LOCK,
@@ -1674,6 +1674,32 @@ class InspectTests(Case):
         self.assertEqual(identity_call.call_args[0][2], ("hunyuan", "paddle"))
         probe.assert_not_called()
 
+    def test_paddle_vision_check_requires_the_sentinel_smoke(self):
+        self.options.config_dir.mkdir()
+        (self.options.config_dir / "env.sh").write_text(
+            "export JYUT_OCR_ENGINE=paddle-vision\nexport JYUT_OCR_ENGINES=paddle\n"
+            "export JYUT_OCR_DEVICE=auto\nexport OCR_PADDLE_DEVICE=cpu\n")
+        identity = {"id": 2}
+        state = {"schema_version": setup.STATE_SCHEMA, "status": "ready",
+                 "fingerprint": setup.canonical_hash(identity),
+                 "smoke": {"paddle": {"completed_at": "today"}}}
+        setup.atomic_json(self.options.config_dir / "setup-state.json", state)
+        with patch.object(setup, "platform_name", return_value="Darwin"), \
+                patch.object(setup, "machine_name", return_value="arm64"), \
+                patch.object(setup, "choose_paddle_backend", return_value="native"), \
+                patch.object(setup, "missing_dependencies", return_value=[]), \
+                patch.object(setup, "environment_identity", return_value=identity) as identity_call, \
+                patch.object(setup, "check_smoke", return_value=True):
+            self.assertEqual(setup.inspect_setup(self.options)["status"], "action-required")
+            state["smoke"]["vision"] = {"completed_at": "today"}
+            setup.atomic_json(self.options.config_dir / "setup-state.json", state)
+            result = setup.inspect_setup(self.options)
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["engines"], ["paddle"])
+        self.assertEqual(set(result["verified_at"]), {"paddle", "vision"})
+        self.assertEqual(identity_call.call_args[0][2], ("paddle", "vision"))
+        self.assertEqual(identity_call.call_args[0][3], {"paddle": "cpu", "vision": "vision-managed"})
+
     def test_check_after_prepare_only_says_the_setup_test_is_owed(self):
         # F2-F2: --check after --prepare-only called a merely pending state
         # "absent or stale" and asked to rerun setup.
@@ -1727,7 +1753,7 @@ class InspectTests(Case):
         with patch.object(setup, "python_identity", return_value=python), \
                 patch.object(setup, "paddle_probe", return_value=probe(paddlex="3.6.0")), \
                 patch.object(setup, "verify_asset", return_value=True):
-            with self.assertRaisesRegex(setup.SetupError, "paddlex==3.7.2"):
+            with self.assertRaisesRegex(setup.SetupError, "paddlex==3.8.0"):
                 setup.environment_identity(self.options, config, ("paddle",), {"paddle": "gpu:0"}, LOCK)
 
 

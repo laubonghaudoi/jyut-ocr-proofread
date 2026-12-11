@@ -252,7 +252,7 @@ DRAFT_LINE = re.compile(r"^\[ocr-book\] DRAFT (.+?)\s*$")
 # A step's own warnings (proofread_pages.py: the profile's pair classes are
 # stale; the OCR phase's GPU warnings): each says what to do once the step is
 # done.
-WARNING_LINE = re.compile(r"^\s*WARNING (.*)$")
+WARNING_LINE = re.compile(r"^(?:\s*|\[[\w-]+\]\s+)WARNING (.*)$")
 WARNINGS_SHOWN = 3
 # finish_book.py: the line that starts a run in its own log (which it
 # appends to), a step's line, and its exit code that means "run it again".

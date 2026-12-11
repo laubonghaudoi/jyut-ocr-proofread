@@ -691,7 +691,7 @@ def engine_need(runner: list[str], *, _plan_depth: int = 0) -> tuple[int, str]:
     """The GPU memory (MiB) the engines of RUNNER need: the largest of them,
     since one call runs its engines one after another, and what it is."""
     if any(arg == "--engines" or arg.startswith("--engines=") for arg in runner):
-        raise PhaseError("--engines was removed; use --engine apple-vision or --engine hunyuan-paddle")
+        raise PhaseError("--engines was removed; use --engine apple-vision, --engine paddle-vision or --engine hunyuan-paddle")
     for index, argument in enumerate(runner):
         name = os.path.basename(argument)
         options = _engine_options(runner[index + 1:])

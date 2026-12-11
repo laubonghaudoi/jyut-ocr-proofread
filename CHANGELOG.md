@@ -1,5 +1,27 @@
 # 更新摘要
 
+## Unreleased — 新路線 `--engine paddle-vision`：PaddleOCR-VL 1.8 讀全書、Apple Vision 核頁面（Vision 哨兵）
+
+- 背景：macOS 一直只有兩條路——純 Apple Vision（單引擎，字要靠 AI 逐頁核）或者 Hunyuan＋Paddle 雙引擎（每頁兩份底稿）。實測 Apple Vision 做唔到第二個讀法：1853 年 Bonney《Phrases in the Canton Colloquial Dialect》前 10 頁，佢讀到嘅漢字只覆蓋 PaddleOCR-VL 嘅 17%；但佢喺頁面層面有用——同一本書 PaddleOCR-VL-1.8 喺第 2 頁（背面透印嘅近空白頁）作咗 5,182 個字，Vision 答 `•一。！.`；另外 26 頁 Paddle 將一段讀咗兩次，Vision 冇。所以新增一條「一個讀法＋一個頁面哨兵」嘅路線。
+- `runtime/ocr-lock.json`：Paddle 套件升到 `paddleocr[doc-parser]` 3.8.0、`paddlex` 3.8.0（`paddlepaddle` 仍係 3.3.1）；權重換成 `PaddlePaddle/PaddleOCR-VL-1.8`（`104b2c07…`，1,917,255,968 bytes）同 `PaddlePaddle/PP-DocLayoutV4`（`d77d2986…`，135,557,882 bytes），逐個檔案記大小同 SHA-256。
+- `scripts/jyut_ocr/ocr/engines.py`：`ROUTES` 加 `paddle-vision`（引擎係 `("paddle",)`，Vision 只做頁面核對、唔係第二份底稿），`draft_a_directory` 對呢條路線用 `ocr-paddle`；`ocr_batch.py` 嘅單引擎底稿表加 `paddle-vision → ocr-paddle`。
+- `scripts/ocr_book.py`：`--engine paddle-vision` 一條命令做四步——PaddleOCR-VL 讀全書、macOS 上用 Apple Vision 讀同一批頁（只做頁面核對）、跑 `vision_sentinel.py`、印 `[sentinel] RESULT`。Vision 文字**唔會**入校對、唔會補字；只有頁碼、旗標同 Paddle block 位置會交畀校對。
+- `scripts/run_paddleocr_vl.py`：`PIPELINE_MODELS` 加 `v1.8`；`--pipeline-version` 冇指定就由 `--vl-model-dir` 嘅 `inference.yml` 認（1.8 權重唔使另外設變數，1.6 權重照舊讀成 v1.6）。
+- `scripts/jyut_ocr/ocr/setup_ocr.py`、`scripts/install.py`：新增 `--engine paddle-vision`（macOS 三個選擇入面排第一）；裝 PaddleOCR-VL 權重、Paddle 環境同 MLX 環境，唔裝 HunyuanOCR／llama.cpp。路線只限 macOS；就緒狀態要 Paddle 同 Apple Vision 兩份 smoke 證據。
+- 實測（M4 Pro，macOS 15.3）：`./install.sh --env-only --engine paddle-vision` 由零裝到 smoke 測試通過（Paddle 環境、MLX 環境、2 GB 權重，MLX／Metal 讀合成頁）；4 頁真書一條命令 4.0 至 21.8 秒一頁，哨兵標出第 2 頁作字同第 5 頁讀兩次；`proofread_pages.py --single-engine` 對 `ocr-paddle` 照樣出 packet（4 頁 4 包）。
+- 哨兵 schema 2 記每頁底稿哈希同重複嘅 Paddle block 位置；校對自動驗報告，旗頁改用無底稿提示嘅原圖轉錄，結果封 `visionSentinel`。仍有重複就記 `vision-sentinel-unresolved` 並列交付〈要先核嘅頁〉，唔自動刪字。自訂目錄、哨兵失敗、跨平台分支同外部 server 1.8 預設模型名亦修正。
+- 第 5 頁重驗：兩遍 `Coal … Frog` 在同一個高 3,294 px block，框之間冇重叠；`repetition_penalty=1.1` 無效。真書 Paddle → Vision → 哨兵 → packet 實測，128 字相鄰重複被定位，原圖轉錄後 `Coal`／`Frog` 各一次、`status=resolved`。其他頁按各自 `rawResult` 分類，唔全局內縮裁圖。
+- 測試：`tests/test_vision_sentinel.py`；`tests/test_setup_dual_engine.py` 等既有測試跟新版本。
+
+## Unreleased — 新增 Vision 哨兵：Paddle 讀、Vision 對頁面，唔逐字比
+
+- 背景：引擎 B（HunyuanOCR）逐頁再讀、校對只裁決兩邊唔同嘅位；但 macOS 純 Vision 路線冇第二個讀法。實測 Apple Vision 唔可以做第二個讀法：1853 年 Bonney《Phrases in the Canton Colloquial Dialect》前 10 頁，Vision 讀到嘅漢字只覆蓋 PaddleOCR-VL 嘅 17%（727 字對 123 字），第 2 頁（背面透印嘅近空白頁）Vision 讀到 3 個字。但佢喺頁面層面有用：同一頁 PaddleOCR-VL-1.8 作咗 5,182 個字（`2017.01.01`、`\(x_{1}=1,…\)`），Vision 冇作；第 5 頁 Paddle 將成條英文欄讀咗兩次（`CoalCoatCombComeCold…` 兩遍），Vision 冇重複。
+- `scripts/vision_sentinel.py`（新）：讀 `BOOK/ocr-paddle` 同 `BOOK/ocr-vision` 兩份底稿，逐頁五種旗——`possible-hallucination`（Vision 讀唔到 8 個字、或者墨量低過 0.004、或者 survey 話空白，而 Paddle 寫咗 120 字以上）、`dropped-content`（Vision 讀到 60 個拉丁字母以上，Paddle 覆蓋唔到 65%）、`much-shorter`（Vision 讀到 200 字以上，Paddle 唔夠一半）、`repeated-run`（Paddle 同一段 20 個字出現兩次）、`missing-draft`（缺底稿）；寫 `BOOK/reports/vision-sentinel.json`（機器讀）同 `BOOK/vision-sentinel.md`（人同 agent 讀），印 `[sentinel] RESULT pages=… flagged=…`。哨兵本身唔改底稿，重跑冇副作用；校對讀報告後對圖定案並寫封條，核唔到寫 `doubts.md`。佢唔係引擎 B，`proofread_pages.py` 唔會當佢係第二個讀法。
+- `run_paddleocr_vl.py`：`PIPELINE_MODELS` 加 `v1.8`（PaddleOCR-VL-1.8-0.9B 同 PP-DocLayoutV4），跑 `--pipeline-version v1.8` 就載得新版權重；冇指定就由配置權重自動認，外部 server 模型名預設亦跟權重。
+- 實測（Bonney 1853，102 頁，PaddleOCR-VL-1.8 經 MLX／Metal）：每頁 2.9 至 15.1 秒，全書 10 分鐘左右；哨兵旗 27 頁——第 2 頁作字，其餘 26 頁係 Paddle 一段寫兩次（`Helpmetwistthiscord.`、`AtsoonasIamatleisure…` 呢類）。後續重驗第 5 頁證實嗰頁係單 block 生成迴圈，唔係跨框串行；而家用哨兵定位加原圖轉錄處理，其餘頁要按 `rawResult` 分類，唔一律內縮裁圖或者喺交界去重。
+- 文件：`SKILL.md` 第 4 步加正式 `paddle-vision` 路線，`references/long-book-workflow.md` 新增〈Vision 哨兵（vision_sentinel.py）〉。
+- 測試：`tests/test_vision_sentinel.py`（兩邊一致唔旗、空白頁對住大段文字旗作字、Paddle 只覆蓋部分拉丁字母旗漏字、一段寫兩次旗迴圈、只寫一次唔旗、缺底稿只標 missing-draft、短好多旗 much-shorter、Vision 家具行唔計）。
+
 ## Unreleased — 剪迴圈唔再食咗迴圈之後嘅換行（下一頁 page marker 唔再黐埋，定稿唔再失敗）
 
 - 背景：《廣州大典》GZDD023406002《嶺南實事記》（326 頁）用 `0924d5e` 重新定稿，第 287 頁一段 185 字嘅告示每份自成一行、寫咗五次，一路去到頁尾。重複段由第一份之前嘅換行起計（單位係「換行＋告示」），最後半份就係迴圈之後、下一頁 marker 之前嗰個換行；剪走之後 `<!-- page_288 -->` 黐咗喺留低嗰份尾，`finalize_page_markers.py` 報 malformed page marker，成本書定稿失敗（冇交付）。唔喺頁尾嘅話，迴圈之後嗰行會靜靜雞黐埋上一行。

@@ -52,6 +52,7 @@ flowchart TD
   picked -->|"未選"| ask["先問用戶，選好先下載"]
   ask --> choice
   picked -->|"已選"| choice{"--engine"}
+  choice -->|"paddle-vision"| r4["④ Paddle＋Vision 哨兵<br/>單引擎校對"]
   choice -->|"apple-vision"| r5["⑤ 純 Apple Vision<br/>唔下載 HF 模型"]
   choice -->|"hunyuan-paddle"| r3["③ Hunyuan＋Paddle<br/>Metal／MLX 加速"]
 ```
@@ -62,9 +63,10 @@ flowchart TD
 | ①′ Linux／WSL2，有 NVIDIA GPU 但唔夠用 | PaddleOCR-VL，CPU                                                                | HunyuanOCR，CUDA                  | 兩個模型             |                  介乎 ① 同 ② | 雙引擎             |
 | ② Linux／WSL2，冇 NVIDIA GPU           | PaddleOCR-VL，CPU                                                                | HunyuanOCR，CPU                   | 兩個模型             |                      約 6 GB | 雙引擎             |
 | ③ Apple Silicon，`--engine hunyuan-paddle`       | PaddleOCR-VL：macOS 14 或以上用 MLX（Metal 識字、CPU 做版面）；舊 macOS 全程 CPU | HunyuanOCR，Metal                 | 兩個模型             | 約 5.7 GB，MLX 另加約 2.2 GB | 雙引擎             |
+| ④ macOS，`--engine paddle-vision`           | PaddleOCR-VL 1.8（Metal／MLX）                                                  | 冇；Apple Vision 只做頁面哨兵       | Paddle 模型          |                約 3–4 GB | 單引擎＋哨兵       |
 | ⑤ macOS，`--engine apple-vision`             | Apple Vision（系統內置）                                                         | 冇                                | 唔下載               |                  0.2 GB 以內 | 單引擎             |
 
-macOS 只支援原生 Apple Silicon；Intel Mac 已停止支援。安裝同跑書都用 `--engine apple-vision` 或 `--engine hunyuan-paddle`。舊設定須明確重選；混合路線嘅舊書保留原檔，轉路線用新工作目錄。
+macOS 只支援原生 Apple Silicon；Intel Mac 已停止支援。安裝同跑書都用 `--engine paddle-vision`、`--engine apple-vision` 或 `--engine hunyuan-paddle`。舊設定須明確重選；混合路線嘅舊書保留原檔，轉路線用新工作目錄。
 
 每個判斷實際睇乜：
 
@@ -79,7 +81,7 @@ macOS 只支援原生 Apple Silicon；Intel Mac 已停止支援。安裝同跑�
   有一樣唔過，PaddleOCR-VL 就用 CPU，HunyuanOCR 照用 GPU（路線 ①′）。
 
 - **macOS 首次安裝一定先問**，未答之前唔下載任何模型：
-  - 喺 terminal 跑：列出兩個選擇同各自要幾多磁碟，等你答。
+  - 喺 terminal 跑：列出三個選擇同各自要幾多磁碟，等你答。
   - 由 agent 跑（冇 terminal）：exit `2` 停低；agent 要問咗用戶，再加 `--engine` 重跑，唔准代用戶揀。
   - 揀過一次就記入 `env.sh`，之後唔再問。
 - **Apple Vision** 唔下載模型，但要 Apple Command Line Tools（`swiftc`）。

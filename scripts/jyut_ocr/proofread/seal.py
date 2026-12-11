@@ -110,6 +110,8 @@ def validate_completion(job: PageJob, expect: Mapping[str, str]) -> tuple[bool, 
     if DRAFT2_KEY in provenance and provenance[DRAFT2_KEY] != expect.get(DRAFT2_KEY, ""):
         return False, ("engine B's draft differs from the one the page was sealed with"
                        if provenance[DRAFT2_KEY] else "engine B's draft was added after the page was sealed")
+    if not expect.get("visionSentinelSha256") and provenance.get("visionSentinelSha256"):
+        return False, "the Vision sentinel report is missing from this run"
     # A run with --content-fidelity on asks for its evidence, not for the
     # key: a page sealed by a skill that always ran the v2 questions carries
     # the current contract with no switch key, and validate_completed_record
@@ -415,6 +417,8 @@ def decision_provenance(arguments: Any) -> dict[str, str]:
         "contentFidelitySha256": facade_attr("sha256_file", sha256_file)(Path(_content_fidelity.__file__)),
         "contentNoteMarkersSha256": facade_attr("sha256_file", sha256_file)(Path(_note_markers.__file__)),
         "profileSha256": getattr(arguments, "profile_sha", "") or "",
+        **({"visionSentinelSha256": getattr(arguments, "sentinel_sha", "")}
+           if getattr(arguments, "sentinel_sha", "") else {}),
         "enginePreference": getattr(arguments, "prefer_engine", "") or "",
         "fallbackEngine": getattr(arguments, "fallback_engine", "") or "",
         "variantRulingsSha256": getattr(arguments, "variant_rulings_sha", "") or "",

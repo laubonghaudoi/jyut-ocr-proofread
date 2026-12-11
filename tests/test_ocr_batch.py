@@ -1139,6 +1139,21 @@ class ScriptAnswererTests(BatchCase):
         self.assertEqual(b.record().get("flights"), [])
 
 
+class PaddleVisionCommandTests(unittest.TestCase):
+    def test_batch_uses_paddle_drafts_and_skips_the_profile(self) -> None:
+        import ocr_batch
+        book = Path('/book')
+        entry = {'book': str(book)}
+        record = {'route': 'paddle-vision'}
+        proofread = ocr_batch.step_command('proofread', entry, record, 'packet', 4)
+        self.assertEqual(proofread[2:5], [str(book / 'renders'), str(book / 'ocr-paddle'),
+                                          str(book / 'proofread')])
+        self.assertIn('--single-engine', proofread)
+        finish = ocr_batch.step_command('finish', entry, record, 'packet', 4)
+        self.assertEqual(finish[-2:], ['--ocr-a', str(book / 'ocr-paddle')])
+        self.assertFalse(ocr_batch.needs_profile(book, 'paddle-vision'))
+
+
 class SingleEngineTests(BatchCase):
     def test_a_single_engine_route_has_no_profile_and_keeps_its_work(self) -> None:
         b = self.b

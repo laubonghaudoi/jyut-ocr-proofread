@@ -110,7 +110,9 @@ class SetupTest(unittest.TestCase):
         # An explicit --engine, or the choice an earlier setup saved, is the answer.
         for engine in setup.ENGINE_CHOICES:
             self.assertFalse(setup.engine_choice_pending(replace(fresh, engine=engine), {}, "Darwin"))
-            saved = {"JYUT_OCR_ENGINE": engine, "JYUT_OCR_ENGINES": "vision" if engine == "apple-vision" else "hunyuan,paddle"}
+            saved = {"JYUT_OCR_ENGINE": engine,
+                     "JYUT_OCR_ENGINES": {"apple-vision": "vision", "paddle-vision": "paddle"}.get(
+                         engine, "hunyuan,paddle")}
             self.assertFalse(setup.engine_choice_pending(fresh, saved, "Darwin"))
         # Retired configurations require explicit reselection.
         with self.assertRaises(setup.SetupError):
@@ -146,15 +148,18 @@ class SetupTest(unittest.TestCase):
     def test_at_a_terminal_the_person_is_asked_and_the_answer_is_the_engine_request(self):
         asked = replace(self.options, engine="default", device="default", interactive=True)
         lock = setup.load_lock(ROOT)
-        for typed, engine in (("1\n", "hunyuan-paddle"), ("2\n", "apple-vision"), ("x\napple-vision\n", "apple-vision")):
+        for typed, engine in (("1\n", "paddle-vision"), ("2\n", "hunyuan-paddle"),
+                              ("3\n", "apple-vision"), ("x\napple-vision\n", "apple-vision")):
             with self.subTest(typed=typed), patch.object(setup.sys, "stdin", io.StringIO(typed)), \
                     contextlib.redirect_stderr(io.StringIO()) as shown:
                 self.assertEqual(setup.ask_engine_choice(asked, {}, lock, system="Darwin", machine="arm64").engine, engine)
-            self.assertIn("1) HunyuanOCR and PaddleOCR-VL, downloaded from Hugging Face", shown.getvalue())
-            self.assertIn("2) Apple Vision only", shown.getvalue())
+            self.assertIn("1) PaddleOCR-VL, downloaded from Hugging Face", shown.getvalue())
+            self.assertIn("2) HunyuanOCR and PaddleOCR-VL, downloaded from Hugging Face", shown.getvalue())
+            self.assertIn("3) Apple Vision only", shown.getvalue())
+            self.assertIn("Enter 1 to 3", shown.getvalue())
         # Nobody answers (end of input), or three answers that are neither: the
         # stop a setup with no terminal makes.
-        for typed in ("", "3\nno\n?\n"):
+        for typed in ("", "4\nno\n?\n"):
             with self.subTest(typed=typed), patch.object(setup.sys, "stdin", io.StringIO(typed)), \
                     contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaisesRegex(setup.SetupError, "not chosen yet"):

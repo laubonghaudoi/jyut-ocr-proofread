@@ -26,7 +26,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 
 ## 三、本書目錄同交付檔
 
-- 首次用先跑 `./install.sh --env-only --check`（即係 `scripts/install.py`）；未就緒照 `references/install.md` 處理。macOS 只支援原生 Apple Silicon，首次安裝先問用戶：`--engine apple-vision`（純 Vision，唔下載 HF 模型）或者 `--engine hunyuan-paddle`（下載兩個引擎）。舊名稱須明確重選；唔代用戶揀，唔自動轉換舊書。長嘅下載先背景跑 `--prepare-only`，做完再前景跑 `./install.sh --env-only` 試跑；純 Vision 冇模型下載。
+- 首次用先跑 `./install.sh --env-only --check`（即係 `scripts/install.py`）；未就緒照 `references/install.md` 處理。macOS 只支援原生 Apple Silicon，首次安裝先問用戶：`--engine paddle-vision`（PaddleOCR-VL 讀，Apple Vision 對頁面，推薦）、`--engine apple-vision`（純 Vision，唔下載 HF 模型）或者 `--engine hunyuan-paddle`（下載兩個引擎）。舊名稱須明確重選；唔代用戶揀，唔自動轉換舊書。長嘅下載先背景跑 `--prepare-only`，做完再前景跑 `./install.sh --env-only` 試跑；純 Vision 冇模型下載。
 - 每個 shell call 都係新 shell，開頭寫：`. "${XDG_CONFIG_HOME:-$HOME/.config}/jyut-ocr/env.sh"; cd SKILL_DIR`（呢份檔所在目錄）。你本身就係本機模型（一 B）就寫 `. "${XDG_CONFIG_HOME:-$HOME/.config}/jyut-ocr/env.sh"; export JYUT_OCR_AGENT_IS_LOCAL_MODEL=1; cd SKILL_DIR`，Qwen Code 都照加：上一個 call export 嘅唔會留低。下面 `BOOK`、`PDF` 換做實際路徑（有空格就加引號）。
 - `BOOK` 開喺 `"${JYUT_OCR_WORK_ROOT:-$HOME/jyut-ocr-books}/<名>"`，**唔好開喺 PDF 隔籬**（render 成幾 GB，PDF 嗰個資料夾可能係用戶嘅 git repo）。名用冇聲調嘅粵拼或者簡單英文，唔好用普通話拼音。
 - 用戶睇 PDF 隔籬嘅 `X-draft.md`（未校對草稿）、`X.md`（定稿）、`X-doubts.md`（疑問清單），加咗 `--extract-figures` 先有 `X-圖/`：腳本自己抄，抄唔到嗰行會講原因。由掃描圖資料夾開嘅書冇 PDF：唔抄，用戶睇 `BOOK/draft.md`、`BOOK/final.md`、`BOOK/doubts.md`（抽圖就加 `BOOK/figures/`），`BOOK` 唔清走。
@@ -37,12 +37,16 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 
 1. **Render**（前景，純 CPU）：`"$JYUT_OCR_PYTHON" scripts/survey_pdf.py PDF BOOK`（第二個參數係 `BOOK`，唔好畀佢 `BOOK/renders`；現成掃描圖：`"$JYUT_OCR_PYTHON" scripts/survey_pdf.py BOOK --images-dir DIR`）。A 套可以逐個睇 `BOOK/survey-report.json` 嘅 `blank_pages` 全頁一眼，真係空白先喺 `page-manifest.json` 嗰頁加 `"marker_expected": false`；B 套唔睇，照正常頁跑。
 2. **OCR**：`env.sh` 有 `OCR_PHASE_RELEASE_CMD`（本機模型佔住 GPU）就照五嘅交接前景跑 `"$JYUT_OCR_PYTHON" scripts/run_ocr_phase.py -- "$JYUT_OCR_PYTHON" scripts/ocr_book.py BOOK > BOOK/ocr.log 2>&1; echo "exit=$?"; grep -F '[ocr-book] DRAFT' BOOK/ocr.log; tail -3 BOOK/ocr.log`（你唔係用呢部本機模型諗嘢，例如雲端 agent：改為背景跑 `"$JYUT_OCR_PYTHON" scripts/run_ocr_phase.py --background -- "$JYUT_OCR_PYTHON" scripts/ocr_book.py BOOK > BOOK/ocr.log 2>&1`，用 `wait_for_run.py BOOK BOOK/ocr.log` 等，成本書淨係停、開本機模型一次，見五）；冇就背景跑 `"$JYUT_OCR_PYTHON" scripts/ocr_book.py BOOK > BOOK/ocr.log 2>&1`，用 `wait_for_run.py BOOK BOOK/ocr.log` 等。佢依次做引擎 B（HunyuanOCR）、草稿 `BOOK/draft.md`、引擎 A（PaddleOCR-VL）同引擎 B 補讀。草稿一出（唔等引擎 A），log 有 `[ocr-book] DRAFT 路徑` 行，`wait_for_run.py` 嗰行尾亦有 `; DRAFT 路徑`：第一次見到就用一行話畀用戶知草稿喺邊，唔使等佢回覆；冇呢行（寫唔到）亦唔阻流程。exit 0 之後再跑 `"$JYUT_OCR_PYTHON" scripts/build_draft.py BOOK`（補讀改咗引擎 B 嘅頁）。
+
+**Paddle＋Vision 哨兵**：見下面〈Paddle 單引擎（Vision 哨兵）〉：一條 `--engine paddle-vision` 出 Paddle 底稿、Vision 對照同哨兵報告。
 3. **Book profile**（長步驟；`<=4` 頁嘅短檔唔使；B 套加 `--backend http`，冇 `PROOFREAD_MAX_INFLIGHT` 先再加 `--workers N`；A 套有 subagent 就加 `--max-bundles N`）：`"$JYUT_OCR_PYTHON" scripts/book_profile.py BOOK/renders BOOK/ocr-paddle BOOK/ocr-hunyuan BOOK/book-profile.json > BOOK/profile.log 2>&1`，用 `wait_for_run.py BOOK/book-profile.json BOOK/profile.log` 等。
 4. **逐頁校對**（長步驟）：`"$JYUT_OCR_PYTHON" scripts/proofread_pages.py BOOK/renders BOOK/ocr-paddle BOOK/proofread --draft2-directory BOOK/ocr-hunyuan > BOOK/proofread.log 2>&1`，用 `wait_for_run.py BOOK/proofread BOOK/proofread.log --progress BOOK` 等。B 套加 `--backend http`（冇 `PROOFREAD_MAX_INFLIGHT` 先再加 `--max-inflight N`）。A 套：有 subagent 就加 `--max-bundles N`；呢本書未有封好嘅頁（`BOOK/proofread` 入面冇 `page-*.json`）就再加 `--same-print-marks --unmarked-page-sample`（兩個引擎一致嘅位同無標點嘅頁少問啲標點題，見 `references/long-book-workflow.md`〈開關〉），已經有封好嘅頁就照返之前嗰條 command，唔好中途加減。用戶要求先加 `--content-fidelity on`（每頁多三條整頁睇圖題，見 `references/content-fidelity.md`）。全部頁封好，佢自己接跨頁表格。缺引擎 B 底稿嘅頁唔封（exit 1，WARNING 列出頁碼）：等第 2 步做完再跑同一條。
 5. **定稿**（一律放背景，唔好前景跑）：`"$JYUT_OCR_PYTHON" scripts/finish_book.py BOOK > BOOK/finish.log 2>&1`，用 `wait_for_run.py BOOK BOOK/finish.log` 等；exit 碼照七。第 4 步封好嘅 `BOOK/proofread/page-*.md` **唔係交付稿**：校對淨係合併漢字，兩個引擎讀到嘅數字、外文同假名係呢步修書先補返（實測一頁外文書目封頁 0 個數字，定稿 74 個）。交付、計分或者比較都一定要用 `final.md`／`X.md`，唔好自己砌封頁；頁碼唔連續（例如評測抽頁）就每段連續頁開一本書。
 6. **交付同清走**：exit 0 之後，有 `WARNING` 先 `grep -n WARNING BOOK/finish/finish-book.log`；跟住 `"$JYUT_OCR_PYTHON" scripts/clean_book.py BOOK --all`（先將作答紀錄打包去 `BOOK` 隔籬嘅 `run-records/`，再成個 `BOOK` 刪走，淨係留 PDF 隔籬嘅交付檔），再照九交付。掃描圖資料夾開嘅書唔跑佢（冇 PDF，佢 exit 3：交付檔淨係喺 `BOOK`）。
 
 **標點融合**（量度或用戶指定先加）：第 4 步可加 `--punctuation-mode auto|split|fused`，兩套都支援。預設 `auto` 保持 A 套一次答「數標點＋插標點」、B 套分兩次問；`split` 明確拆開，`fused` 一次問晒。融合答案過唔到格式或點算檢查，就返去分開問；改字、標點數量、雙圈同導引點照原本守門，唔因為融合而放寬。兩次實驗要用全新輸出目錄；模式改咗唔可以續用另一模式嘅封頁。詳見 `references/long-book-workflow.md`〈逐頁校對（proofread_pages.py）〉。
+
+**Paddle 單引擎（Vision 哨兵）**：第 2 步跑 `"$JYUT_OCR_PYTHON" scripts/ocr_book.py BOOK --engine paddle-vision`：PaddleOCR-VL 讀全書，macOS 上同時用 Apple Vision 讀同一批頁做頁面核對，最後自動跑 `vision_sentinel.py`，印 `[sentinel] RESULT pages=… flagged=…`，寫 `BOOK/vision-sentinel.md` 同 `BOOK/reports/vision-sentinel.json`。Vision **唔係**第二個讀法：校對只接收頁碼、旗標同 Paddle block 位置，Vision 文字唔入題、唔補字。跳過第 3 步；第 4 步用 `"$JYUT_OCR_PYTHON" scripts/proofread_pages.py BOOK/renders BOOK/ocr-paddle BOOK/proofread --single-engine`；第 5 步用 `"$JYUT_OCR_PYTHON" scripts/finish_book.py BOOK --single-engine --ocr-a BOOK/ocr-paddle`。第 4 步自動讀本書記錄嘅哨兵報告，逐頁核對 Paddle 底稿哈希；有旗嘅頁唔用底稿做提示，直接對整頁原圖轉錄，旗標結果同報告哈希寫入封條。轉錄之後仍有 `repeated-run` 就記 `vision-sentinel-unresolved`，由定稿寫入 `doubts.md`〈要先核嘅頁〉；唔會自動刪第二份字。B 套校對加 `--backend http`；工作檔保留，唔跑 `--all`（同純 Vision 一樣，交付檔喺 `BOOK`）。細節見 `references/long-book-workflow.md`〈Vision 哨兵（vision_sentinel.py）〉。
 
 **純 Apple Vision**：第 2 步直接跑 `"$JYUT_OCR_PYTHON" scripts/ocr_book.py BOOK --engine apple-vision`，唔包 `run_ocr_phase.py`，唔加 OCR 嘅 `--single-engine`，冇 HF 模型／Hunyuan 補讀／未校對草稿。跳過第 3 步；第 4 步用 `"$JYUT_OCR_PYTHON" scripts/proofread_pages.py BOOK/renders BOOK/ocr-vision BOOK/proofread --single-engine`；第 5 步用 `"$JYUT_OCR_PYTHON" scripts/finish_book.py BOOK --single-engine --ocr-a BOOK/ocr-vision`。B 套校對加 `--backend http`；工作檔保留，唔跑 `--all`。
 
@@ -65,7 +69,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 - 一批書嘅題可以過萬條，照做到全部書交付：成本、題量、時間、你自己 session 嘅 token 預算都唔係停低、暫停、問用戶或者改路線（本機模型、淨係交草稿）嘅理由，估算已經喺開批嗰陣講咗。撞到 rate limit 或者 API 錯誤：等一兩分鐘再跑同一條（答題者全部失敗就加一次 `--answerers-gone`），唔好收工。真係行唔落去（平台唔再畀你開答題者、你個 session 完咗）先算停，停之前講明停喺邊：之後任何 session 跑返逐輪嗰條就接得返，乜都唔使重做。`--pause` 係用戶嘅掣，你唔好自己落。
 - 用戶想快啲、叫你搵多個 session 幫手：另一個 session 跑同一條逐輪 command，加 `--caller 名`（每個 session 自己一個名，原本嗰個唔使加），兩邊各自有 `--max-workers` 個位，同一包唔會派畀兩邊。冇人叫就唔好自己開。
 - `env.sh` 有 `OCR_BATCH_ANSWERER_COMMAND`（淨係用戶設，你唔好自己設或者 export）：答題者由 script 自己逐個開，逐輪嗰條唔會再出 exit 10。你照舊重複跑逐輪嗰條，exit 75 就再跑，**唔好自己開答題者**；`--answered-by` 仍然要係條 command 用嘅模型。
-- 邊本書去到邊：`"$JYUT_OCR_PYTHON" scripts/ocr_batch.py --status BATCH`。交付咗嘅書佢自己清走 `BOOK`（即第 6 步；加 `--keep-work` 就留），失敗嘅書留低。單引擎路線：開批嗰條加 `--engine apple-vision` 或者 `--engine hunyuan`，佢自己用上面兩段嘅單引擎 command。細節見 `references/long-book-workflow.md`〈幾個 PDF 一齊做（ocr_batch.py）〉。
+- 邊本書去到邊：`"$JYUT_OCR_PYTHON" scripts/ocr_batch.py --status BATCH`。交付咗嘅書佢自己清走 `BOOK`（即第 6 步；加 `--keep-work` 就留），失敗嘅書留低。單引擎路線：開批嗰條加 `--engine paddle-vision`、`--engine apple-vision` 或者 `--engine hunyuan`，佢自己用上面對應嘅單引擎 command。細節見 `references/long-book-workflow.md`〈幾個 PDF 一齊做（ocr_batch.py）〉。
 
 ## 五、長步驟同 GPU 交接
 
@@ -127,7 +131,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 
 用 `grep -n '^##' FILE` 搵行號，由嗰節標題讀到下一個同級或者更高級嘅標題。
 
-- `references/long-book-workflow.md`：〈三次交付同本書目錄〉、〈OCR 階段（ocr_book.py）〉、〈Book profile 同異體〉、〈逐頁校對（proofread_pages.py）〉、〈封條同續跑〉、〈一個 command 做完（finish_book.py）〉、〈清走工作檔（clean_book.py）〉、〈幾個 PDF 一齊做（ocr_batch.py）〉、〈圖：淨係留圖片（--extract-figures）〉、〈疑點（doubts.md）〉、〈用戶決定嘅規則（decisionChanges）〉、〈開關〉、〈修書計數（_book_lint.py）〉、〈agent 規矩嘅實測根據〉。用戶問某類疑點、某個開關點解，或者 exit 碼唔喺上面，先讀。
+- `references/long-book-workflow.md`：〈三次交付同本書目錄〉、〈OCR 階段（ocr_book.py）〉、〈Vision 哨兵（vision_sentinel.py）〉、〈Book profile 同異體〉、〈逐頁校對（proofread_pages.py）〉、〈封條同續跑〉、〈一個 command 做完（finish_book.py）〉、〈清走工作檔（clean_book.py）〉、〈幾個 PDF 一齊做（ocr_batch.py）〉、〈圖：淨係留圖片（--extract-figures）〉、〈疑點（doubts.md）〉、〈用戶決定嘅規則（decisionChanges）〉、〈開關〉、〈修書計數（_book_lint.py）〉、〈agent 規矩嘅實測根據〉。用戶問某類疑點、某個開關點解，或者 exit 碼唔喺上面，先讀。
 - `references/local-ocr.md`：〈GPU 交接（本機模型佔住 GPU）〉、〈GPU 交接期間嘅其他 client〉、〈模型同裝置〉、〈輸出、續跑同核圖〉、〈等背景步驟跑完（`wait_for_run.py`）〉：交接、底稿 blocked 或者截斷嗰陣讀。
 - `references/install.md`：安裝、平台、本機校對模型。
 - `references/cluster-bulk-ocr.md`：〈配方〉、〈點解咁分〉、〈兩個 OCR 引擎〉、〈校對模型〉、〈點跑〉、〈未量度同已知問題〉（H200 Slurm 叢集大批 OCR）。

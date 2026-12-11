@@ -523,6 +523,16 @@ class LocalOCRCLITest(LocalOCRTestBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.record()['rawResult']['pipeline'], 'v1.5')
 
+    def test_paddle_pipeline_version_is_inferred_from_the_configured_weights(self):
+        vl18 = self.model_folder('PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.8-0.9B', 'model.safetensors')
+        layout18 = self.model_folder('PP-DocLayoutV4', 'PP-DocLayoutV4', 'inference.pdiparams')
+        env = dict(self.env, PADDLE_VL_MODEL_DIR=str(vl18), PADDLE_LAYOUT_MODEL_DIR=str(layout18))
+        result, report = self.run_cli('paddle', ['--pages', '1'], env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events()[0], 'started:v1.8')
+        self.assertEqual(self.record()['rawResult']['pipeline'], 'v1.8')
+        self.assertEqual(report['execution']['weights']['layout']['model'], 'PP-DocLayoutV4')
+
     def test_paddle_failed_page_report_and_load_failure_close_worker(self):
         result, report = self.run_cli('paddle', env=dict(self.env, FAKE_BAD_PAGE='2'))
         self.assertEqual(result.returncode, 1)

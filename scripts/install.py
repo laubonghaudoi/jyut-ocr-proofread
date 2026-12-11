@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Install/check the portable skill and its OCR environment.
 
-Apple Silicon chooses --engine apple-vision (no model downloads) or
+Apple Silicon chooses --engine paddle-vision (PaddleOCR-VL, with Apple Vision
+checking its pages), --engine apple-vision (no model downloads) or
 --engine hunyuan-paddle (both engines). Linux/WSL2 defaults to hunyuan-paddle
 and also supports --engine hunyuan. Intel Macs are unsupported.
 """
@@ -34,8 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "qwen is Qwen Code (~/.qwen/skills)")
     parser.add_argument("--skill-dir", type=Path, help="custom skill collection parent; appends jyut-ocr-proofread")
     parser.add_argument("--with-agents", action="store_true", help="also install optional Codex/Claude custom-agent adapters")
-    parser.add_argument("--engine", choices=("apple-vision", "hunyuan-paddle", "hunyuan"),
+    parser.add_argument("--engine", choices=("apple-vision", "paddle-vision", "hunyuan-paddle", "hunyuan"),
                         help="OCR route: apple-vision (Apple Silicon, no model downloads), "
+                             "paddle-vision (PaddleOCR-VL, with the Apple Vision page check on macOS), "
                              "hunyuan-paddle (both engines), hunyuan (Linux/WSL2 only). "
                              "macOS first setup asks before downloading; retired auto/vision names are rejected")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda", "metal"),
