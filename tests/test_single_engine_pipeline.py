@@ -16,9 +16,11 @@ sys.path.insert(0, str(SCRIPTS))
 import apply_packet_answers
 from jyut_ocr.core import content_fidelity as fidelity
 from jyut_ocr.core import ocr_markdown as om
+from jyut_ocr.proofread.pipeline import SENTINEL_BLANK
 import finish_book as finish
 import proofread_pages as pp
 import survey_pdf
+import vision_sentinel as vs
 
 
 def png() -> bytes:
@@ -168,6 +170,93 @@ class SingleEnginePipelineTests(unittest.TestCase):
             self.assertFalse((book / 'repaired').exists())
             self.assertIn('一個 OCR 引擎', (book / 'doubts.md').read_text())
             self.assertNotIn('字由兩個 OCR 引擎', (book / 'doubts.md').read_text())
+
+    def test_vision_sentinel_guides_image_only_transcription_and_final_doubts(self):
+        run = 'Coal\nCoat\nComb\nCome\nCold\nCook\nChin\nCrab'
+        for resolved in (True, False):
+            with self.subTest(resolved=resolved), tempfile.TemporaryDirectory() as tmp:
+                book, drafts = make_book(Path(tmp), (run + '\n' + run,))
+                vision = book / 'ocr-vision'
+                vision.mkdir()
+                (vision / 'page-0001.txt').write_text(run, encoding='utf-8')
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(vs.main([str(book), '--paddle', str(drafts)]), 0)
+                argv = [str(book / 'renders'), str(drafts), str(book / 'proofread'), '--workers', '1',
+                        '--backend', 'packet', '--no-loop-detector', '--single-engine']
+                prompts = []
+                for _ in range(4):
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        code = pp.main(argv)
+                    if code == 0:
+                        break
+                    self.assertEqual(code, 10)
+                    wave = sorted((book / 'packets').glob('wave-*'))[-1]
+                    answers = []
+                    for path in sorted(wave.glob('bundle-*.json')):
+                        for item in json.loads(path.read_text())['items']:
+                            self.assertEqual(item['kind'], 'writer')
+                            prompts.append(item['user_text'])
+                            answers.append({'request_id': item['request_id'],
+                                            'answer': run if resolved else run + '\n' + run})
+                    answer_path = wave / 'answers-sentinel.json'
+                    answer_path.write_text(json.dumps({'answers': answers}))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(apply_packet_answers.main([str(book / 'packets'), str(answer_path)]), 0)
+                else:
+                    self.fail('sentinel single-engine replay did not finish')
+                self.assertEqual(len(prompts), 1)
+                self.assertNotIn('OCR 底稿', prompts[0])
+                self.assertIn('repeated-run', prompts[0])
+                record = json.loads((book / 'proofread/page-0001.json').read_text())
+                self.assertEqual(record['visionSentinel']['status'], 'resolved' if resolved else 'unresolved')
+                self.assertEqual(record['visionSentinel']['strategy'], 'image-only-transcription')
+                self.assertEqual(record['provenance']['visionSentinelSha256'],
+                                 vs.file_sha256(book / 'reports/vision-sentinel.json'))
+                self.assertEqual((book / 'proofread/page-0001.md').read_text(),
+                                 run if resolved else run + '\n' + run)
+                self.assertEqual(finish_book(book, drafts), 0)
+                doubts = (book / 'doubts.md').read_text()
+                final_doubts = json.loads((book / 'finish/doubts.json').read_text())
+                self.assertEqual(any(item['kind'] == 'vision-sentinel-unresolved' for item in final_doubts),
+                                 not resolved)
+                if not resolved:
+                    self.assertIn('## 要先核嘅頁', doubts)
+                    self.assertIn('Vision 哨兵標記嘅重複', doubts)
+
+    def test_sentinel_blank_marker_is_explicit_and_seals_an_empty_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            book, drafts = make_book(Path(tmp), ('煤' * 400,))
+            vision = book / 'ocr-vision'
+            vision.mkdir()
+            (vision / 'page-0001.txt').write_text('•一。', encoding='utf-8')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(vs.main([str(book), '--paddle', str(drafts)]), 0)
+            argv = [str(book / 'renders'), str(drafts), str(book / 'proofread'), '--workers', '1',
+                    '--backend', 'packet', '--no-loop-detector', '--single-engine']
+            for _ in range(4):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    code = pp.main(argv)
+                if code == 0:
+                    break
+                self.assertEqual(code, 10)
+                wave = sorted((book / 'packets').glob('wave-*'))[-1]
+                answers = []
+                for path in sorted(wave.glob('bundle-*.json')):
+                    for item in json.loads(path.read_text())['items']:
+                        self.assertEqual(item['kind'], 'writer')
+                        self.assertNotIn('OCR 底稿', item['user_text'])
+                        answers.append({'request_id': item['request_id'], 'answer': SENTINEL_BLANK})
+                answer_path = wave / 'answers-blank.json'
+                answer_path.write_text(json.dumps({'answers': answers}))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(apply_packet_answers.main([str(book / 'packets'), str(answer_path)]), 0)
+            else:
+                self.fail('sentinel blank-page replay did not finish')
+            record = json.loads((book / 'proofread/page-0001.json').read_text())
+            self.assertEqual((book / 'proofread/page-0001.md').read_text(), '')
+            self.assertTrue(record['visionSentinel']['blankConfirmed'])
+            self.assertEqual(record['visionSentinel']['status'], 'resolved')
+            self.assertEqual(record['doubts'], [])
 
     def test_dual_engine_without_profile_rejected_beyond_a_short_document(self):
         # Changed 2026-11-14 (user decision 2, two engines the default): a

@@ -14,7 +14,9 @@ in DRAFT_DIR and engine B (HunyuanOCR) in --draft2-directory, else the folder
 the book profile's sources name, else ocr-hunyuan beside DRAFT_DIR.  The
 drafts' JSON must say so (engine_roles_problem): swapped folders are refused.
 --single-engine reads DRAFT_DIR alone and transcribes each page from the
-image with it as the hint.  A page missing engine B's draft is not proofread
+image with it as the hint.  A current Paddle+Vision sentinel report makes a
+flagged page use the image alone and binds the report into the page's seal.
+A page missing engine B's draft is not proofread
 (engine B's OCR may still be running, or was interrupted): it counts as failed
 with a warning naming the pages, unless --allow-missing-engine-b, which
 transcribes it from engine A's draft alone.  A page missing engine A's draft
@@ -252,6 +254,7 @@ from jyut_ocr.proofread.seal import (  # noqa: E402
 from jyut_ocr.proofread.pipeline import (  # noqa: E402
     proofread_page, _proofread_page_inner,
 )
+import vision_sentinel as _vision_sentinel  # noqa: E402
 set_facade(sys.modules[__name__])
 
 
@@ -316,6 +319,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--single-engine", action="store_true",
                         help="proofread from the draft directory alone: each page transcribed from its image, "
                              "the one draft its hint (two engines are the default)")
+    parser.add_argument("--sentinel-report", type=Path,
+                        help="Vision sentinel JSON for --single-engine Paddle drafts (default: the book's "
+                             "recorded report); flagged pages are transcribed from the image without the "
+                             "draft hint")
     parser.add_argument("--allow-missing-engine-b", action="store_true",
                         help="on a two-engine run, transcribe a page whose engine B draft is missing from "
                              "engine A's draft alone, with an engine-draft-missing doubt (default: such a page "
@@ -722,7 +729,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         renders = arguments.render_directory.expanduser().resolve()
         from jyut_ocr.ocr.engines import read_book_engine_record
         try:
-            read_book_engine_record(renders.parent)
+            engine_record = read_book_engine_record(renders.parent)
         except ValueError as exc:
             raise ProofreadError(str(exc)) from exc
         pages = parse_pages(arguments, renders)
@@ -778,6 +785,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             problem = engine_roles_problem(drafts, drafts2, one_engine="pass --single-engine")
             if problem:
                 raise ProofreadError(problem)
+        arguments.sentinel_pages, arguments.sentinel_sha = {}, ""
+        if arguments.sentinel_report is not None and not arguments.single_engine:
+            raise ProofreadError("--sentinel-report requires --single-engine")
+        if arguments.single_engine:
+            book = renders.parent
+            recorded_report = engine_record.get("visionSentinel")
+            if arguments.sentinel_report is not None:
+                sentinel_path = arguments.sentinel_report.expanduser().resolve()
+            elif isinstance(recorded_report, str) and recorded_report:
+                recorded_path = Path(recorded_report).expanduser()
+                sentinel_path = (recorded_path if recorded_path.is_absolute() else book / recorded_path).resolve()
+            else:
+                sentinel_path = book / "reports/vision-sentinel.json"
+            if sentinel_path.is_file():
+                try:
+                    sentinel = _vision_sentinel.validated_report(
+                        sentinel_path, book, drafts, set(pages), renders)
+                except ValueError as error:
+                    raise ProofreadError(str(error)) from error
+                arguments.sentinel_sha = sentinel["sha256"]
+                arguments.sentinel_pages = sentinel["pages"]
+                flagged = sum(bool(page["flags"]) for page in sentinel["pages"].values())
+                print(f"  Vision sentinel: {sentinel_path}; {flagged} flagged page(s) selected; "
+                      "flagged pages use image-only transcription", flush=True)
+            elif arguments.sentinel_report is not None or recorded_report:
+                raise ProofreadError(f"Vision sentinel report does not exist: {sentinel_path}")
         # A profile describes one book's drafts; applied to other drafts
         # (another book, re-OCR'd pages, engines swapped) it is wrong.
         probe = (arguments.profile_data or {}).get("probePages") or []

@@ -9,7 +9,10 @@ sets, or --max-seconds):
 
 With --engine apple-vision, only Apple Vision runs, with no downloaded model,
 second look or model hand-over. Use --single-engine in proofread_pages.py and
-finish_book.py afterwards. The hunyuan-paddle route runs these steps:
+finish_book.py afterwards. The paddle-vision route runs PaddleOCR-VL over the
+book, has Apple Vision read the same pages (a page-level check, never a second
+draft) and prints vision_sentinel.py's report; proofreading and finishing are
+single-engine there too. The hunyuan-paddle route runs these steps:
 
 1. engine B, HunyuanOCR: scripts/run_hunyuanocr.py BOOK/renders BOOK/ocr-hunyuan;
 2. the early draft for the user, scripts/build_draft.py BOOK, as soon as engine
@@ -283,8 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--renders", default="renders", help="render folder in BOOK (default renders)")
     parser.add_argument("--hunyuan-dir", default="ocr-hunyuan", help="engine B's drafts (default ocr-hunyuan)")
     parser.add_argument("--paddle-dir", default="ocr-paddle", help="engine A's drafts (default ocr-paddle)")
-    parser.add_argument("--engine", choices=("apple-vision", "hunyuan-paddle", "hunyuan"),
-                        help="OCR route; defaults to saved route or hunyuan-paddle. hunyuan is Linux/WSL2 only")
+    parser.add_argument("--engine", choices=("apple-vision", "paddle-vision", "hunyuan-paddle", "hunyuan"),
+                        help="OCR route; defaults to saved route or hunyuan-paddle. paddle-vision is "
+                             "PaddleOCR-VL reading, with Apple Vision checking the same pages on macOS. "
+                             "hunyuan is Linux/WSL2 only")
     parser.add_argument("--vision-dir", default="ocr-vision", help="Apple Vision layout drafts")
     parser.add_argument("--reports", default="reports", help="run reports and ocr-times.json (default reports)")
     parser.add_argument("--single-engine", action="store_true",
@@ -313,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     if any(arg == "--engines" or arg.startswith("--engines=") for arg in raw):
-        parser.error("--engines was removed; use --engine apple-vision or --engine hunyuan-paddle")
+        parser.error("--engines was removed; use --engine apple-vision, --engine paddle-vision or --engine hunyuan-paddle")
     arguments = parser.parse_args(raw)
     arguments.argv = raw
     code = run(arguments)
@@ -399,6 +404,13 @@ def run(arguments: argparse.Namespace) -> int:
     elif engines == ("vision",):
         a_dir = book / arguments.vision_dir
         steps.append(("vision", [str(renders), str(a_dir)]))
+    elif engines == ("paddle",):
+        # One reader and one page-level check: Apple Vision reads the same pages
+        # only so vision_sentinel.py can flag pages Paddle got wrong, never as a
+        # second draft (its characters are not a second reading of this book).
+        a_dir = paddle_dir
+        steps.append(("paddle", [str(renders), str(a_dir)]))
+        steps.append(("vision", [str(renders), str(book / arguments.vision_dir)]))
     def stored_path(path):
         try:
             return str(path.relative_to(book))
@@ -406,8 +418,10 @@ def run(arguments: argparse.Namespace) -> int:
             return str(path)
     write_json(book / "reports" / BOOK_ENGINE_RECORD, {
         "schemaVersion": 1, "engines": list(engines),
-        "draftA": stored_path(a_dir if a_engine or engines == ("vision",) else hunyuan_dir),
+        "draftA": stored_path(a_dir if a_engine or engines in (("vision",), ("paddle",)) else hunyuan_dir),
         "draftB": stored_path(hunyuan_dir) if a_engine else None,
+        "visionSentinel": (stored_path(reports / "vision-sentinel.json")
+                           if engines == ("paddle",) else None),
     })
     render_pages = sorted(int(path.stem.split("-")[-1]) for path in renders.glob("page-*.png")
                           if re.fullmatch(r"page-\d{4,}\.png", path.name))
@@ -530,6 +544,31 @@ def run(arguments: argparse.Namespace) -> int:
                     f"({times_path}); raise the budget (OCR_PHASE_MAX_SECONDS, below the tool call's time "
                     "limit; raise both together) above that. The same call with the same budget fails the same way")
             return 1
+        if engines == ("paddle",):
+            sentinel = subprocess.run(
+                [python, str(SCRIPTS / "vision_sentinel.py"), str(book),
+                 "--paddle", str(paddle_dir), "--vision", str(book / arguments.vision_dir),
+                 "--renders", str(renders), "--report", str(reports / "vision-sentinel.json")],
+                env=env, check=False, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, errors="replace")
+            for line in sentinel.stdout.splitlines():
+                if line.startswith("[sentinel]") or line.lstrip().startswith("page "):
+                    say(line.strip())
+            if sentinel.returncode != 0:
+                for line in sentinel.stdout.splitlines():
+                    if not line.startswith("[sentinel]") and not line.lstrip().startswith("page "):
+                        say(line.strip())
+                arguments.result_meaning = (
+                    f"FAILED - vision_sentinel.py exit {sentinel.returncode}; the Paddle and Vision "
+                    "drafts are complete, but the page check did not produce a report")
+                return 1
+            sentinel_report = read_json(reports / "vision-sentinel.json")
+            flagged_pages = [page["scanPage"] for page in sentinel_report.get("pages") or []
+                             if page.get("flags")]
+            if flagged_pages:
+                say(f"WARNING Vision sentinel flagged {len(flagged_pages)} page(s) "
+                    f"({', '.join(map(str, flagged_pages))}); proofread_pages.py will transcribe them "
+                    f"from the image without the draft hint; report={reports / 'vision-sentinel.json'}")
         if tolerated_missing_b:
             say(
                 f"completed with {len(tolerated_missing_b)} missing engine-B page(s) "

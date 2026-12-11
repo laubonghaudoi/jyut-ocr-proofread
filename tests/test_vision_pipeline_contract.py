@@ -249,6 +249,65 @@ class VisionPhaseTests(unittest.TestCase):
                 self.assertEqual(ocr_book.main([str(book)]), 0)
             self.assertEqual([Path(call[1]).name for call in calls], ["run_apple_vision_ocr.py"])
 
+    @mock.patch("platform.system", return_value="Darwin")
+    @mock.patch("platform.machine", return_value="arm64")
+    def test_paddle_vision_route_reads_with_paddle_and_checks_with_vision(self, *_):
+        """--engine paddle-vision: Paddle's drafts are the book; Vision only checks them."""
+        self.assertEqual(resolve_engines("paddle-vision", environ={}), ("paddle",))
+        with tempfile.TemporaryDirectory() as temporary:
+            book = Path(temporary)
+            (book / "renders").mkdir()
+            (book / "renders" / "page-0002.png").write_bytes(b"fixture")
+            calls = []
+
+            def step(command, env, progress):
+                calls.append(command)
+                output = Path(command[3])
+                output.mkdir(parents=True, exist_ok=True)
+                (output / "page-0002.txt").write_text("同一段底稿", encoding="utf-8")
+                return 0, time.time(), None, None
+
+            with mock.patch.object(ocr_book, "run_step", side_effect=step), mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(ocr_book.main([str(book), "--engine", "paddle-vision"]), 0)
+            self.assertEqual([Path(call[1]).name for call in calls],
+                             ["run_paddleocr_vl.py", "run_apple_vision_ocr.py"])
+            self.assertEqual(draft_a_directory(book, ("paddle",)), book / "ocr-paddle")
+            self.assertEqual(recorded_draft_directory(book, "A"), book / "ocr-paddle")
+            record = json.loads((book / "reports" / "ocr-engines.json").read_text())
+            self.assertEqual(record["engines"], ["paddle"])
+            self.assertIsNone(record["draftB"])
+            self.assertEqual(json.loads((book / "reports" / "ocr-engines.json").read_text())["draftA"],
+                             "ocr-paddle")
+            sentinel = json.loads((book / "reports/vision-sentinel.json").read_text())
+            self.assertEqual((sentinel["summary"]["pages"], sentinel["summary"]["flagged"]), (1, 0))
+
+    @mock.patch("platform.system", return_value="Darwin")
+    @mock.patch("platform.machine", return_value="arm64")
+    def test_paddle_vision_sentinel_receives_custom_directories(self, *_):
+        with tempfile.TemporaryDirectory() as temporary:
+            book = Path(temporary)
+            (book / "images").mkdir()
+            (book / "images/page-0007.png").write_bytes(b"fixture")
+
+            def step(command, env, progress):
+                output = Path(command[3])
+                output.mkdir(parents=True, exist_ok=True)
+                (output / "page-0007.txt").write_text("同一段底稿", encoding="utf-8")
+                return 0, time.time(), None, None
+
+            with mock.patch.object(ocr_book, "run_step", side_effect=step), \
+                    mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(ocr_book.main([
+                    str(book), "--engine", "paddle-vision", "--renders", "images",
+                    "--paddle-dir", "paddle-custom", "--vision-dir", "vision-custom",
+                    "--reports", "run-reports"]), 0)
+            sentinel = json.loads((book / "run-reports/vision-sentinel.json").read_text())
+            self.assertEqual(sentinel["summary"]["pages"], 1)
+            self.assertEqual(Path(sentinel["summary"]["paddleDirectory"]), (book / "paddle-custom").resolve())
+            self.assertEqual(Path(sentinel["summary"]["visionDirectory"]), (book / "vision-custom").resolve())
+            engines = json.loads((book / "reports/ocr-engines.json").read_text())
+            self.assertEqual(engines["visionSentinel"], "run-reports/vision-sentinel.json")
+
     def test_budget_defers_before_startup_and_records_progress(self):
         with tempfile.TemporaryDirectory() as temporary:
             book = Path(temporary)

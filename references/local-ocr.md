@@ -2,7 +2,7 @@
 
 ## macOS 快速路線
 
-Apple Silicon macOS 14+ 安裝 `--engine hunyuan-paddle` 時，Paddle 預設由 CPU 做 PP-DocLayoutV3 版面分析，原裝、未量化嘅 PaddleOCR-VL-1.6 權重交獨立 `mlx-vlm==0.8.0` 服務用 Metal 識別。Linux 同舊環境直接調 runner 而冇新設定，仍然行 native。安裝器嘅 `--paddle-vl-backend auto|native|mlx-vlm-server` 記住要求；明確 `--device cpu` 或 `native` 唔會轉 MLX。
+Apple Silicon macOS 14+ 安裝 `--engine paddle-vision` 或者 `--engine hunyuan-paddle` 時，Paddle 預設由 CPU 做版面分析（1.8 用 PP-DocLayoutV4），原裝、未量化嘅 PaddleOCR-VL-1.8 權重交獨立 `mlx-vlm==0.8.0` 服務用 Metal 識別。Linux 同舊環境直接調 runner 而冇新設定，仍然行 native。安裝器嘅 `--paddle-vl-backend auto|native|mlx-vlm-server` 記住要求；明確 `--device cpu` 或 `native` 唔會轉 MLX。
 
 `JYUT_OCR_PADDLE_VL_BACKEND` 係安裝要求，`OCR_PADDLE_VL_BACKEND` 係實際後端。`PADDLEOCR_PYTHON` 負責版面 pipeline，`MLX_VLM_PYTHON` 係獨立 MLX venv（runner 可用 `--mlx-python` 覆蓋）。`OCR_PADDLE_DEVICE=cpu` 只講 Paddle 嗰邊，唔代表 MLX 用 CPU。直接執行可用 `run_paddleocr_vl.py --vl-backend mlx-vlm-server` 或 `--vl-backend native`。
 
@@ -15,15 +15,16 @@ Vision 原始 observations 同 line IDs 保留；供下游用嘅 box 統一係�
 
 macOS 記憶體用 `vm_stat` 嘅 free + inactive + speculative 作可回收估計，唔額外加 purgeable。Paddle 暫保留 12,288 MiB 預算（MLX VLM 同 CPU layout 同時存活）；順序引擎用最大值，Vision 路線唔計 Paddle。手動 memory override 同 Hunyuan slots 保留。評測成品統一存喺 benchmark repo，效能量度同驗收紀錄見 [issue #4 結案回覆](https://github.com/laubonghaudoi/jyut-ocr-proofread/issues/4#issuecomment-6952908371)。
 
-Linux／WSL2 安裝器預設兩個引擎都裝：**引擎 B，HunyuanOCR**（GGUF，經 llama.cpp）同**引擎 A，PaddleOCR-VL**；Linux／WSL2 嘅 `--engine hunyuan` 先係淨裝 Hunyuan。macOS 首次安裝先問用戶：下載呢兩個引擎（`--engine hunyuan-paddle`），定係淨用內置嘅 Apple Vision（`--engine apple-vision`，唔下載模型，行單引擎流程），見 `install.md`〈macOS：先揀引擎〉。所有輸出都只係底稿：讀法由校對者定，校對者係當前 agent（packet）或者本機模型（http），見 `SKILL.md` 第一節；揀 OCR 引擎唔會改校對模型。
+Linux／WSL2 安裝器預設兩個引擎都裝：**引擎 B，HunyuanOCR**（GGUF，經 llama.cpp）同**引擎 A，PaddleOCR-VL**；Linux／WSL2 嘅 `--engine hunyuan` 先係淨裝 Hunyuan。macOS 首次安裝先問用戶：`--engine paddle-vision`（PaddleOCR-VL 讀、Apple Vision 核頁面）、`--engine hunyuan-paddle`（兩個引擎都下載，雙引擎流程），定係淨用內置嘅 Apple Vision（`--engine apple-vision`，唔下載模型，單引擎流程），見 `install.md`〈macOS：先揀引擎〉。所有輸出都只係底稿：讀法由校對者定，校對者係當前 agent（packet）或者本機模型（http），見 `SKILL.md` 第一節；揀 OCR 引擎唔會改校對模型。
 
 首次使用先按 [install.md](install.md) 配置環境，再跑 `./install.sh --env-only --check`。以下命令從技能根目錄執行，使用設定嘅 `JYUT_OCR_PYTHON`。
 
 macOS 只支援原生 Apple Silicon；Intel Mac 唔支援。純 Vision 跑 `ocr_book.py BOOK --engine apple-vision`，唔下載 HF 模型、唔做模型交接，之後按 `SKILL.md` 單引擎校對。
 
-## 選路線：雙引擎同純 Vision
+## 選路線：雙引擎、Paddle＋Vision 哨兵同純 Vision
 
 - `hunyuan-paddle` 兩個引擎讀全書：`ocr_book.py BOOK --engine hunyuan-paddle` 依次跑引擎 B、草稿、引擎 A 同引擎 B 補讀（見 `long-book-workflow.md`〈OCR 階段（ocr_book.py）〉）；沿用已選路線，唔使每本重新問。
+- `paddle-vision` 只限 Apple Silicon macOS：Paddle 係唯一底稿引擎，Vision 產生頁面旗標；之後 `proofread_pages.py --single-engine` 自動用報告控制原圖轉錄，`finish_book.py --single-engine --ocr-a BOOK/ocr-paddle` 交付。
 - `apple-vision` 只執行 Vision，跳過 profile 同補讀；`hunyuan` 只限 Linux／WSL2，用戶明確要求。之後 `proofread_pages.py --single-engine`、`finish_book.py --single-engine --ocr-a` 一路用；唔將同一份底稿複製成假第二引擎。
 - 兩引擎分歧只係問題嘅位；一致亦可能一齊錯。唔自動投票、唔按多數字形全域替換。
 - 安裝／初始化負責下載及核驗模型；跑書期間引擎缺失、裝置暫時用唔到或者單頁失敗，runner 出 ERROR 講原因：照講畀用戶知，唔無限重試，唔自行換模型，亦唔改用其他 OCR 工具。
@@ -34,7 +35,7 @@ Linux 上可以將 PaddleOCR-VL 嘅 VL 識別交畀一個你自己開嘅 OpenAI 
 
 - `--vl-backend sglang-server`（或 `vllm-server`，PaddleX 嘅名），即 `OCR_PADDLE_VL_BACKEND`；
 - `--vl-server-url`（`OCR_PADDLE_VL_SERVER_URL`）：伺服器嘅 OpenAI base URL，例如 `http://127.0.0.1:31500/v1`；
-- `--vl-server-model`（`OCR_PADDLE_VL_SERVER_MODEL`，預設 `PaddleOCR-VL-1.6`）：伺服器 serve 嘅模型名；
+- `--vl-server-model`（`OCR_PADDLE_VL_SERVER_MODEL`）：伺服器 serve 嘅模型名；冇指定就跟 pipeline 權重（1.6 用 `PaddleOCR-VL-1.6`，1.8 用 `PaddleOCR-VL-1.8`）；
 - `--vl-server-revision`（`OCR_PADDLE_VL_SERVER_REVISION`，必填）：呼叫者聲明嘅部署版本，伺服器換權重或者 runtime 就要改；
 - `--vl-concurrency`（`OCR_PADDLE_VL_CONCURRENCY`，預設 16）：一頁有幾多個 block 同時送去伺服器。
 
@@ -44,17 +45,17 @@ Linux 上可以將 PaddleOCR-VL 嘅 VL 識別交畀一個你自己開嘅 OpenAI 
 
 ## 模型同裝置
 
-喺 skill 目錄執行 runner。Hunyuan 優先用安裝器已核實嘅 `llama-server`、GGUF 模型同 mmproj；Paddle 用裝好 Paddle（GPU 版 `paddlepaddle-gpu` 或者 CPU 版 `paddlepaddle`）同 `paddleocr` 嘅獨立 Python 環境，worker 要支援 `PaddleOCRVL(pipeline_version="v1.6", device=..., vl_rec_model_dir=..., layout_detection_model_dir=...)`。權重唔包喺 skill，亦唔因為上游模型卡更新就自動換版本。
+喺 skill 目錄執行 runner。Hunyuan 優先用安裝器已核實嘅 `llama-server`、GGUF 模型同 mmproj；Paddle 用裝好 Paddle（GPU 版 `paddlepaddle-gpu` 或者 CPU 版 `paddlepaddle`）同 `paddleocr` 嘅獨立 Python 環境，worker 用 `PaddleOCRVL(pipeline_version=..., device=..., vl_rec_model_dir=..., layout_detection_model_dir=...)`；冇指定版本就由所選 VL 權重嘅 `inference.yml` 認（目前 lock 係 v1.8）。權重唔包喺 skill，亦唔因為上游模型卡更新就自動換版本。
 
-Paddle runner 唔會畀 PaddleX 第一次用先下載權重：嗰陣下載會喺 GPU 隊列同 worker 600 秒啟動限時入面進行，網慢就永遠下載唔完；GPU 交接嗰陣仲會白白停咗本地模型。權重由兩個本機資料夾讀：`PADDLE_VL_MODEL_DIR`（`--vl-model-dir`）同 `PADDLE_LAYOUT_MODEL_DIR`（`--layout-model-dir`），即係安裝器下載、核驗好再寫入 `env.sh` 嘅固定版本；冇設定就用 PaddleX 自己快取（`PADDLE_PDX_CACHE_HOME`，預設 `~/.paddlex`）入面已經有嘅一份。資料夾唔存在、`inference.yml` 寫嘅唔係該 pipeline 版本嘅模型，或者冇權重檔，runner 喺排隊之前就 exit `2`，叫你跑安裝器（`./install.sh`）再載入 `env.sh`；全書已經 current 嘅續跑唔使權重。有本機資料夾，worker 亦跳過 PaddleX 對模型網站嘅連線檢查。現有安裝用另一個相容 pipeline 時，明確傳 `--pipeline-version`，連埋嗰個版本嘅模型資料夾：v1.6／v1.5 用 PaddleOCR-VL-1.6／1.5 同 PP-DocLayoutV3，v1 用 PaddleOCR-VL 同 PP-DocLayoutV2。更換權重後更新 `--model-revision`／`PADDLEOCR_MODEL_REVISION`，令舊底稿唔會被錯當成同一模型嘅 current output；呢個 revision 只係自訂標籤，唔等於權重 hash。
+Paddle runner 唔會畀 PaddleX 第一次用先下載權重：嗰陣下載會喺 GPU 隊列同 worker 600 秒啟動限時入面進行，網慢就永遠下載唔完；GPU 交接嗰陣仲會白白停咗本地模型。權重由兩個本機資料夾讀：`PADDLE_VL_MODEL_DIR`（`--vl-model-dir`）同 `PADDLE_LAYOUT_MODEL_DIR`（`--layout-model-dir`），即係安裝器下載、核驗好再寫入 `env.sh` 嘅固定版本；冇設定就用 PaddleX 自己快取（`PADDLE_PDX_CACHE_HOME`，預設 `~/.paddlex`）入面已經有嘅一份。資料夾唔存在、`inference.yml` 寫嘅唔係該 pipeline 版本嘅模型，或者冇權重檔，runner 喺排隊之前就 exit `2`，叫你跑安裝器（`./install.sh`）再載入 `env.sh`；全書已經 current 嘅續跑唔使權重。有本機資料夾，worker 亦跳過 PaddleX 對模型網站嘅連線檢查。現有安裝用另一個相容 pipeline 時，可明確傳 `--pipeline-version`，連埋嗰個版本嘅模型資料夾：v1.8 用 PaddleOCR-VL-1.8 同 PP-DocLayoutV4，v1.6／v1.5 用 PaddleOCR-VL-1.6／1.5 同 PP-DocLayoutV3，v1 用 PaddleOCR-VL 同 PP-DocLayoutV2。更換權重後更新 `--model-revision`／`PADDLEOCR_MODEL_REVISION`，令舊底稿唔會被錯當成同一模型嘅 current output；呢個 revision 只係自訂標籤，唔等於權重 hash。
 
 可以沿用已核實嘅 `${XDG_CONFIG_HOME:-$HOME/.config}/jyut-ocr/env.sh` 路徑同並行設定，或者傳 CLI 參數；唔覆寫整份機器設定。已有呢份設定時，各 session 啟動前都載入同一份，連 `OCR_HUNYUAN_DEVICE`／`OCR_HUNYUAN_MODE`／`OCR_HUNYUAN_SLOTS` 一併沿用，唔只抄模型路徑而另揀 slots，否則會分成不同批次。唔好將 venv Python symlink resolve 成系統 Python。
 
 | 設定 | CLI | 用途 |
 |---|---|---|
 | `JYUT_OCR_PYTHON` | 啟動 interpreter | 通用腳本用嘅獨立 venv Python |
-| `JYUT_OCR_ENGINE` | 安裝器 `--engine` | 公開路線：`hunyuan-paddle`／`apple-vision`；Linux／WSL2 另可用 `hunyuan` |
-| `JYUT_OCR_ENGINES` | （安裝器寫） | 實際裝咗嘅引擎，例如 `hunyuan,paddle` |
+| `JYUT_OCR_ENGINE` | 安裝器 `--engine` | 公開路線：`hunyuan-paddle`；macOS 另有 `paddle-vision`／`apple-vision`，Linux／WSL2 另有 `hunyuan` |
+| `JYUT_OCR_ENGINES` | （安裝器寫） | 實際底稿引擎，例如 `hunyuan,paddle`、`paddle`（Vision 只做哨兵）或者 `vision` |
 | `JYUT_OCR_DEVICE` | 安裝器 `--device` | 裝置要求：`auto` 或者明確揀嘅 `cpu`／`cuda`／`metal` |
 | `OCR_HUNYUAN_DEVICE` | `--device` | `auto`／`cpu`／`cuda`／`metal`；封入共用服務身份；續跑只記錄、唔比較 |
 | `HUNYUAN_MODEL` | `--model` | Hunyuan GGUF |

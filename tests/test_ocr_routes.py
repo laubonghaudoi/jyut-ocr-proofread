@@ -33,7 +33,8 @@ class Routes(unittest.TestCase):
         mock.patch.dict(os.environ, {}, clear=True).start()
 
     def test_names_match_between_installer_and_book(self):
-        for route, expected in (('apple-vision', ('vision',)), ('hunyuan-paddle', ('hunyuan', 'paddle'))):
+        for route, expected in (('apple-vision', ('vision',)), ('paddle-vision', ('paddle',)),
+                                ('hunyuan-paddle', ('hunyuan', 'paddle'))):
             installed = install.build_parser().parse_args(['--engine', route])
             book = ocr_book.build_parser().parse_args(['BOOK', '--engine', route])
             self.assertEqual(setup.choose_engines(installed.engine, system='Darwin', machine='arm64')[0], expected)
@@ -53,7 +54,7 @@ class Routes(unittest.TestCase):
             phase.engine_need(['ocr_book.py', 'BOOK', '--engines', 'hunyuan,paddle'])
         with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
             ocr_book.main(['BOOK', '--engines', 'vision'])
-        self.assertIn('--engine apple-vision or --engine hunyuan-paddle', error.getvalue())
+        self.assertIn('--engine apple-vision, --engine paddle-vision or --engine hunyuan-paddle', error.getvalue())
 
     def test_profile_and_proofread_reject_mixed_books_before_writing_packets(self):
         import book_profile
@@ -160,6 +161,14 @@ class Routes(unittest.TestCase):
                 engines.resolve_engines(environ={}, **args)
             self.assertEqual(engines.resolve_engines(environ={}, system='Linux', machine='x86_64', **args), ('hunyuan',))
         self.assertEqual(engines.resolve_engines(environ={}, system='Linux'), ('hunyuan', 'paddle'))
+        for route in ('apple-vision', 'paddle-vision'):
+            with self.assertRaisesRegex(ValueError, 'Apple Vision requires'):
+                engines.resolve_engines(route, environ={}, system='Linux', machine='x86_64')
+        self.assertEqual(setup.smoke_requirements('paddle-vision', ('paddle',), {'paddle': 'cpu'}),
+                         (('paddle', 'vision'), {'paddle': 'cpu', 'vision': 'vision-managed'}))
+        self.assertEqual(setup.smoke_requirements('hunyuan-paddle', ('hunyuan', 'paddle'),
+                                                 {'hunyuan': 'cuda', 'paddle': 'gpu:0'}),
+                         (('hunyuan', 'paddle'), {'hunyuan': 'cuda', 'paddle': 'gpu:0'}))
 
     def test_phase_rejects_retired_books_before_any_model_handover(self):
         (self.base / 'reports').mkdir()

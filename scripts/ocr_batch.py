@@ -225,7 +225,8 @@ SPELL_OUT_EVERY = 25                # a hand-out's instruction is printed in ful
 MAX_LOST = 3                        # a step killed this often before it ended fails its book
 DEFAULT_ANSWER_GRACE = 600          # how long an answerer is given before its unwritten bundles are handed out again
 PROFILE_MIN_PAGES = 5               # book_profile.py is left out for a file of four pages or fewer (SKILL.md, step 3)
-SINGLE_DRAFTS = {"apple-vision": "ocr-vision", "hunyuan": "ocr-hunyuan"}
+SINGLE_DRAFTS = {"apple-vision": "ocr-vision", "hunyuan": "ocr-hunyuan",
+                 "paddle-vision": "ocr-paddle"}
 OVER = ("delivered", "failed")
 # What proofread_pages.py is given for a book with no sealed page under the packet backend (SKILL.md, step 4).
 NEW_BOOK_SWITCHES = ["--same-print-marks", "--unmarked-page-sample", "--same-marks-any-form",

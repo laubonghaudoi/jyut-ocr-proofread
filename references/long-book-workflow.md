@@ -48,7 +48,7 @@
 
 ## OCR 階段（ocr_book.py）
 
-macOS 只支援原生 Apple Silicon。安裝同跑書統一用 `--engine apple-vision`（純 Vision，唔下載 HF 模型）或 `--engine hunyuan-paddle`（Hunyuan＋Paddle，保留 Metal／MLX）。純 Vision 只寫 `ocr-vision/`，唔做模型交接、草稿交付或 Hunyuan 補讀，跳過 book profile；之後用 `proofread_pages.py --single-engine`，再用 `finish_book.py BOOK --single-engine --ocr-a BOOK/ocr-vision`。Linux／WSL2 另保留 `--engine hunyuan` 例外。舊路線名稱同 `--engines` 已移除；舊混合書目保持原樣，轉路線用新工作目錄。以下 OCR 次序描述雙引擎路線。
+macOS 只支援原生 Apple Silicon。安裝同跑書統一用 `--engine paddle-vision`（PaddleOCR-VL 讀全書，Apple Vision 核頁面，見下面〈Vision 哨兵〉）、`--engine apple-vision`（純 Vision，唔下載 HF 模型）或 `--engine hunyuan-paddle`（Hunyuan＋Paddle，保留 Metal／MLX）。純 Vision 只寫 `ocr-vision/`，唔做模型交接、草稿交付或 Hunyuan 補讀，跳過 book profile；之後用 `proofread_pages.py --single-engine`，再用 `finish_book.py BOOK --single-engine --ocr-a BOOK/ocr-vision`。Linux／WSL2 另保留 `--engine hunyuan` 例外。舊路線名稱同 `--engines` 已移除；舊混合書目保持原樣，轉路線用新工作目錄。以下 OCR 次序描述雙引擎路線。`--engine paddle-vision` 一條命令做四步：PaddleOCR-VL 讀全書（`run_paddleocr_vl.py`）→ macOS 上用 Apple Vision 讀同一批頁（`run_apple_vision_ocr.py`，只做頁面核對）→ `vision_sentinel.py` 逐頁對、寫 `BOOK/vision-sentinel.md` → 印 `[sentinel] RESULT`。之後跳過 book profile，校對同定稿都係單引擎（`--single-engine`）。
 
 Render 由 `survey_pdf.py PDF BOOK` 做（純 CPU，`--jobs` 係同時幾多個 process，預設 16）；之後 `ocr_book.py BOOK` 一條命令、一個時限做晒：
 
@@ -60,6 +60,29 @@ Render 由 `survey_pdf.py PDF BOOK` 做（純 CPU，`--jobs` 係同時幾多個 
 封好嘅頁一律跳過，同一條命令再跑就由上次停低嘅位置繼續。經 `run_ocr_phase.py` 跑嗰陣，一個交接窗口包晒四步，模型每次 call 停一次、開一次。`--single-engine` 淨做第 1、2 步。Exit：`0` 做完；`75` 未做完（直接跑嗰陣 RESULT 行最尾有 `next call:`，即係同一條命令加 `--round N+1`，照抄；或者 RESULT 行話要經 `run_ocr_phase.py` 跑）；`1` runner 失敗，或者預算太細、第一個引擎載入模型都唔夠時間（RESULT 行列出淨低幾多秒同要幾多秒，要加大預算）；`2` 用法錯（冇 render 目錄）。時限、載入估計（`ocr-times.json`）、交接同其他 client 見 `local-ocr.md`。
 
 兩份底稿嘅 JSON 要講明引擎：A＝PaddleOCR-VL、B＝HunyuanOCR。`proofread_pages.py` 同 `finish_book.py` 見到掉轉咗或者係其他引擎，喺寫任何嘢之前 exit 2。底稿點樣算 current、截斷咗點算、舊底稿點收，見 `local-ocr.md`〈輸出、續跑同核圖〉。
+
+## Vision 哨兵（vision_sentinel.py）
+
+Vision 唔可以做第二個讀法。實測（1853 年 Bonney《Phrases in the Canton Colloquial Dialect》，前 10 頁）：Vision 讀到嘅漢字只覆蓋 PaddleOCR-VL 嘅 17%，第 2 頁（背面透印嘅近空白頁）一個字都讀唔到。逐字對佢，題目會變成「Vision 又漏咗」，答題者嘅答案永遠係「照 Paddle」。
+
+但佢喺頁面層面有個冇第二個引擎代替嘅功能：佢唔會作字。同一頁 PaddleOCR-VL-1.8 作咗 5,182 個字（`2017.01.01`、`\(x_{1}=1,…\)`），Vision 答 `•一。！.`；另一頁 Paddle 將成條英文欄讀咗兩次（`CoalCoatCombComeCold…` 兩遍），Vision 冇重複。
+
+所以哨兵只做頁面核對：
+
+1. 正常跑書用 `ocr_book.py BOOK --engine paddle-vision`：Paddle 讀全書，macOS 自動再出 Vision 底稿同哨兵報告，唔使分開跑。
+2. 分開跑（例如補跑或者冇裝 Paddle 嘅機器）：`run_apple_vision_ocr.py BOOK/renders BOOK/ocr-vision`（純 Vision，唔使模型）＋ `run_paddleocr_vl.py BOOK/renders BOOK/ocr-paddle`，再 `vision_sentinel.py BOOK`。
+3. 哨兵逐頁對，寫 `BOOK/reports/vision-sentinel.json`（schema 2，機器讀）同 `BOOK/vision-sentinel.md`（人同 agent 讀），印一行 `[sentinel] RESULT pages=… flagged=…`。頁碼集合包括 renders 同兩邊底稿；每頁記兩邊 JSON／TXT 同 render SHA-256，`repeated-run` 另記 Paddle `lineIndex`、`blockOrder`、框座標、20 字窗口同是否精確相鄰重複。
+4. 五種旗（門檻喺腳本頂，可以 `--min-ink` 改墨量）：
+   - `possible-hallucination`：Vision 讀唔到 8 個字（或者頁面墨量低過 0.004，或者 survey 話空白）而 Paddle 寫咗 120 字以上；
+   - `dropped-content`：Vision 讀到 60 個拉丁字母以上，Paddle 只覆蓋得到 65% 以下；
+   - `much-shorter`：Vision 讀到 200 字以上，Paddle 唔夠一半；
+   - `repeated-run`：Paddle 同一段 20 個字出現兩次（讀咗兩次）；
+   - `missing-draft`：一邊（或者 renders 有頁、兩邊都）冇底稿。
+5. `proofread_pages.py --single-engine` 自動讀 `ocr-engines.json` 記嘅報告（獨立工作目錄可傳 `--sentinel-report`），逐頁對 Paddle JSON／TXT 哈希；報告屬於另一本書、缺所選頁或者底稿改過就 exit 2，先重跑哨兵。有旗嘅頁唔用 Paddle 底稿做提示，直接對整頁原圖轉錄；空白頁要校對者明確答內部空白標記，空答案唔會當確認空白。封條記 `visionSentinelSha256` 同每頁 `visionSentinel.status/strategy/remainingFlags`；報告或者底稿改變會令封頁過期，查清楚先 `--overwrite`。
+6. 原圖轉錄之後再驗 `repeated-run`：消除咗就封 `resolved`；仍有重複就照封頁、唔自動刪字，記 `vision-sentinel-unresolved`，`finish_book.py` 將嗰頁列入 `doubts.md`〈要先核嘅頁〉。哨兵本身唔改底稿或者封存頁，重跑冇副作用。
+7. Vision 唔係引擎 B：校對只接收頁碼、旗標同 Paddle block 位置，Vision 文字唔入題、唔補字；用哨兵嘅書照單引擎路線（`--single-engine`，引擎 A 係 `BOOK/ocr-paddle`）。
+
+第 5 頁實測（Bonney 1853，PaddleOCR-VL-1.8／MLX）：兩遍 `Coal … Frog` 同在一個高 3,294 px 嘅 block，正文框之間冇重叠；`repetition_penalty=1.1` 仍然重複。所以唔將所有重複當裁圖串行，亦唔全局內縮裁圖（高框會被切走首尾）。完整 Paddle → Vision → 哨兵 → packet 原圖轉錄實測：報告定位 `blockOrder=2`、128 字精確相鄰重複；封存稿 `Coal`／`Frog` 各一次，`status=resolved`，冇疑點。其他頁如懷疑真框重叠，要按各自 `rawResult` 分類處理。
 
 ## Book profile 同異體
 
@@ -86,7 +109,7 @@ A 套佢一樣出 packet 題（exit `10`）；B 套經 http 問模型。`--worke
 每頁按情況走一條路，`mode` 記入 seal：
 
 - **merge**（兩個引擎都有字）：對齊兩份底稿；一致嘅字唔問，分歧（唔係異體）裁圖問校對者（裁決，「字: …」）；逐段數標點（census）同加標點（按 `--punctuation-mode` 一次問晒或者分開問），唔准改字；之後補讀同排版（段落、標題、表格），排版結果要過字元守門（`verify_characters`、刪字檢查）；被拒就重試一次，再唔得就用退返嘅版本加疑點。排版唔准加標點（除咗編號括號）；不過引擎格仔唔收嘅表（`tablesRejected`）冇逐段加標點，由排版對住頁圖寫，表入面兩個引擎都喺同一位讀到嘅標點（例如列舉嘅「、」、表頭嘅括號）准寫喺佢寫嘅表入面，每個最多兩個引擎讀到嘅次數，記入 seal 嘅 `tableMarksAllowed`；表外正文照舊一個都唔准加。排版步收到嘅文字原文記入 seal 嘅 `structureInput`（`text`、`characters`、`sha256`；超過兩萬字淨留頭兩萬字，記 `truncated`），排版有冇漏嘢可以直接對。
-- **transcribe**：得一份底稿（`--single-engine`、缺引擎 A、加咗 `--allow-missing-engine-b` 而缺引擎 B、引擎 B 截斷而且一開始就重複到底、冇漢字但有西文或者數字嘅頁）：對住頁圖轉錄，底稿做提示（有提示模型答唔出，就淨係對頁圖再問一次，記 `transcribed-without-hint`）。
+- **transcribe**：得一份底稿（`--single-engine`、缺引擎 A、加咗 `--allow-missing-engine-b` 而缺引擎 B、引擎 B 截斷而且一開始就重複到底、冇漢字但有西文或者數字嘅頁）：對住頁圖轉錄，底稿做提示（有提示模型答唔出，就淨係對頁圖再問一次，記 `transcribed-without-hint`）。Paddle＋Vision 哨兵有旗嘅頁一開始就唔用底稿提示，封 `visionSentinel` 結果。
 - **merge-order-conflict**：兩個引擎嘅閱讀次序對唔上（例如直排題名頁一個引擎亂咗欄序），逐字對齊冇意義，成頁用偏好嗰個引擎嘅讀法。
 - **blank-page**：兩個引擎都冇字（或者淨係頁碼、書眉；或者淨係全書量到嘅版心，合併之前先刪走，記 `heads-only-page`），唔問就封空頁；一個引擎讀出一大段自己重複、另一個冇見過嘅字，當冇支持丟咗，記 `unsupported-reading`。開咗 `--content-fidelity on` 而清點話有內容，就改走 **image-recovery**：對住整頁原圖補讀同覆核。
 
@@ -274,6 +297,7 @@ ATX 標題放喺收尾 `#` 之前，硬換行放喺行尾兩個空格或者 `\` 
 - `heads-only-page`：成頁淨係讀到全書量到嘅版心（同頁碼），版心刪走之後兩個引擎都冇漢字，封做空白頁（`lineHeadsDropped` 記住刪咗乜）。通常係空葉或者圖葉；對圖見到有其他字，就對嗰頁 `--overwrite --pages N` 重做或者手補。
 - `engine-draft-missing`：嗰頁缺引擎 A 嘅底稿（或者加咗 `--allow-missing-engine-b` 而缺引擎 B 嘅），淨用另一個轉錄；`single-engine-review`：成本書得一個引擎。補返底稿之後嗰頁報 blocked，要 `--overwrite --pages N`。
 - `transcribed-without-hint`：成頁得一份底稿（另一個引擎冇底稿），用佢做提示模型答唔出（每級 effort 都用晒 token 喺推理），改為淨係對住頁圖再轉錄一次；冇引擎讀法對照，要對圖。可以對嗰頁重新 OCR，再 `--overwrite --pages N`。
+- `vision-sentinel-unresolved`：Paddle＋Vision 哨兵標記 `repeated-run`，無底稿提示嘅原圖轉錄仍然有相同重複。流程冇自動刪第二份，對圖決定原書印一次定兩次。
 - `engine-a-loop-dropped`：引擎 A 一段讀法係循環，嗰度淨用引擎 B。
 - `engine-b-truncated`：引擎 B 嗰頁回覆截斷咗。佢開始不停重複之前讀到嘅字照當第二份讀法合併（重複嗰段唔合併，疑點講喺第幾個字截），之後嘅字淨係引擎 A 讀到；淨係佢讀到嘅字，裁決話冇印或者讀少啲都照收（D16 唔保護）；裁決答案係佢讀法嘅一部分，而引擎 A 喺嗰度嘅讀法同答案冇一個字相同，引擎 A 嘅讀法都唔留，照寫答案（`cutOffReadingAnswered`，成頁搵唔返嗰段字就有 `reading-dropped` 疑點）；截完剩唔夠十個字先唔合併，嗰頁由頁圖轉錄。可以對嗰頁加大 `--max-tokens` 重新 OCR，再 `--overwrite` 重新校對。
 - `content-fidelity-unresolved`：（`--content-fidelity on`）清點、補讀或者覆核定唔到，嗰頁照封。

@@ -39,6 +39,11 @@ class ServerBackendTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_the_default_server_model_follows_the_pipeline_weights(self):
+        self.assertEqual(paddle.default_server_model("v1.6"), "PaddleOCR-VL-1.6")
+        self.assertEqual(paddle.default_server_model("v1.8"), "PaddleOCR-VL-1.8")
+        self.assertIsNone(paddle.default_server_model("unknown"))
+
     def test_the_identity_names_the_server_and_attests_the_pinned_weights(self):
         identity = paddle.server_identity("sglang-server", self.weights, "PaddleOCR-VL-1.6", "dep-1", 16)
         self.assertEqual((identity["name"], identity["apiModel"], identity["serverRevision"],

@@ -12,7 +12,9 @@ macOS 只支援原生 Apple Silicon；Intel Mac 已停止支援，Rosetta 環境
 # 預設 generic 技能位置；兩個 OCR 引擎（HunyuanOCR 同 PaddleOCR-VL）都裝，Linux／WSL2 唔使揀。
 ./install.sh
 
-# macOS 首次安裝要先揀引擎（見〈macOS：先揀引擎〉）：下載兩個引擎，或者淨用 Apple Vision。
+# macOS 首次安裝要先揀引擎（見〈macOS：先揀引擎〉）：PaddleOCR-VL 加 Vision 頁面核對、
+# 下載兩個引擎，或者淨用 Apple Vision。
+./install.sh --engine paddle
 ./install.sh --engine hunyuan-paddle
 ./install.sh --engine apple-vision
 
@@ -46,7 +48,7 @@ macOS 只支援原生 Apple Silicon；Intel Mac 已停止支援，Rosetta 環境
 | `--agent` | 可重複：`generic`、`codex`、`claude`、`gemini`、`antigravity`、`qwen`；冇指定預設 `generic` |
 | `--skill-dir` | 自訂技能集合目錄，唔係 `SKILL.md` 所在葉目錄 |
 | `--with-agents` | 另裝所選 Codex／Claude 嘅可選 writer／auditor adapters |
-| `--engine` | `apple-vision`（Apple Silicon，唔下載 HF 模型）或 `hunyuan-paddle`（兩個引擎）；Linux／WSL2 另可用 `hunyuan`。macOS 首次安裝先問，已選有效路線就沿用 |
+| `--engine` | macOS：`paddle-vision`（Paddle 讀、Vision 哨兵）、`apple-vision`（唔下載 HF 模型）或 `hunyuan-paddle`（兩個引擎）；Linux／WSL2：`hunyuan-paddle`，另可用 `hunyuan`。macOS 首次安裝先問，已選有效路線就沿用 |
 | `--device` | `auto`（預設：有 NVIDIA GPU 用 CUDA，Apple Silicon 用 Metal，否則 CPU）、`cpu`、`cuda`、`metal`；唔傳就沿用上次明確揀嘅裝置。Vision 自己管理裝置；MLX 模式嘅 Paddle layout 用 CPU |
 | `--paddle-vl-backend` | `auto`、`native`、`mlx-vlm-server`；唔傳就沿用上次要求。MLX 需要 Apple Silicon 同 macOS 14 或以上，用獨立 Python 3.12 環境；`--device cpu` 同明確 MLX 要求衝突，會先報錯 |
 | `--env-only` | 唔放置技能，只做環境初始化或檢查 |
@@ -91,11 +93,12 @@ Mac 有內置嘅 OCR（Apple Vision），所以由 Hugging Face 下載嘅引擎�
 
 | 選擇 | 裝乜 | 約佔磁碟 | 之後點跑書 |
 |---|---|---:|---|
+| `--engine paddle-vision`（推薦） | PaddleOCR-VL（權重約 2 GB）＋ Paddle 環境；macOS 14 或以上另裝 MLX 環境；Apple Vision 係系統內置，一齊用嚟核頁面 | 約 4 GB；MLX 環境另約 0.8 GB | PaddleOCR-VL 讀全書，Vision 逐頁對（作字、漏讀、讀兩次），單引擎流程（`SKILL.md` 四〈Paddle 單引擎（Vision 哨兵）〉） |
 | `--engine hunyuan-paddle` | HunyuanOCR＋PaddleOCR-VL，Metal／MLX 加速 | 約 5.7 GB；MLX 環境另約 2.2 GB | 每頁兩份底稿，雙引擎流程 |
 | `--engine apple-vision` | 淨係 Apple Vision，唔下載模型 | 0.2 GB 以內（核心 Python 環境） | 每頁一份底稿，單引擎流程（`SKILL.md` 四〈純 Apple Vision〉） |
 
-- **喺 terminal 跑**（stdin 係 terminal）：安裝器列出兩個選擇同各自要幾多磁碟，等你輸入 `1` 或者 `2`。答三次都唔係，或者冇人答，就當冇 terminal 處理。
-- **冇 terminal**（agent 嘅 shell、pipe、背景）：安裝器即刻停低，exit `2`，`ACTION REQUIRED` 行以 `The OCR engines of this Mac are not chosen yet` 開頭，列出兩個 `--engine` 同各自要幾多磁碟；乜都未下載。Agent 見到呢行要**問用戶揀邊個，唔准代佢揀**，再喺同一條命令加嗰個 `--engine` 重跑。`--check` 喺未揀之前報同一段（`action-required`）。
+- **喺 terminal 跑**（stdin 係 terminal）：安裝器列出三個選擇同各自要幾多磁碟（第一個係 `--engine paddle-vision`），等你輸入 `1`、`2` 或者 `3`。答三次都唔係，或者冇人答，就當冇 terminal 處理。
+- **冇 terminal**（agent 嘅 shell、pipe、背景）：安裝器即刻停低，exit `2`，`ACTION REQUIRED` 行以 `The OCR engines of this Mac are not chosen yet` 開頭，列出三個 `--engine` 同各自要幾多磁碟；乜都未下載。Agent 見到呢行要**問用戶揀邊個，唔准代佢揀**，再喺同一條命令加嗰個 `--engine` 重跑。`--check` 喺未揀之前報同一段（`action-required`）。
 - 揀過一次就記入 `env.sh`（`JYUT_OCR_ENGINE`），之後唔傳 `--engine` 都唔再問。想轉就明確傳另一個 `--engine`：由 `apple-vision` 轉 `hunyuan-paddle` 會下載兩個引擎；由 `hunyuan-paddle` 轉 `apple-vision` 唔會刪已下載嘅模型，要自己清走資料目錄入面嘅 `models/`、`paddle-models/`、`paddle-python/`、`mlx-python/`、`runtimes/`。
 - Linux／WSL2 保留 `--engine hunyuan`（淨裝 Hunyuan）例外；macOS 唔支援。
 - Linux／WSL2 冇內置引擎，唔問，照舊兩個都裝。
@@ -140,7 +143,7 @@ PaddleOCR-VL 嘅 GPU wheel 喺 Paddle 自己嘅 index，按 NVIDIA driver 同 co
 
 冇合適二進制（例如 driver 舊過 570.26）先用源碼建置同一個 commit：要 `git`、`cmake`、C++ 編譯器，CUDA 仲要 `nvcc`（喺 `/usr/local/cuda/bin` 但唔喺 `PATH` 亦搵得到）；macOS Metal 要 Command Line Tools 嘅 `clang`，唔使獨立嘅 `metal` 編譯器（llama.cpp 預設內嵌 shader）。換咗 runtime 之後，用舊 runtime 寫嘅新版 Hunyuan 底稿會報 blocked；冇 `draftIdentity` 嘅舊底稿照收（見 [local-ocr.md](local-ocr.md)）。
 
-**PaddleOCR-VL**：`paddlepaddle-gpu`（或 CPU 版 `paddlepaddle`）3.3.1、`paddleocr[doc-parser]` 3.7.0、`paddlex` 3.7.2，裝喺自己嘅 Python 3.12 環境（`PADDLEOCR_PYTHON`）。PyPI 嘅 wheel（`paddleocr`、`paddlex`、CPU 版 `paddlepaddle`）用 lock 入面嘅 SHA-256 核驗。Paddle 自己嘅 GPU index 冇公布 hash，lock 只記大小並標明 `trust-on-first-use`：第一次下載時安裝器將下載到嘅 SHA-256 記入 `setup-state.json` 嘅 `trustOnFirstUse`，之後再下載同一個 wheel 唔同就拒絕安裝。如果 Paddle 真係重新發佈咗，刪咗嗰條紀錄再重跑。其他依賴（numpy、opencv 等）用 `runtime/paddle-constraints.txt` 固定版本，每個 Paddle wheel 都用：佢由一個用得嘅 Paddle 環境生成（`runtime/make_paddle_constraints.py`），每個版本附 PyPI 公布嘅 SHA-256，用 uv 裝就逐個核對，唔啱就唔裝；冇 uv、用 pip 就淨係固定版本、唔核 hash（pip 一見到 hash 就要求每個 package 都有）。Paddle wheel 自己釘死版本嘅 package（CUDA 嘅 `nvidia-*` wheel、`cuda-python`、`opt-einsum`）同淨係佢哋先拉入嚟嘅（`cuda-bindings`、`cuda-pathfinder`）唔放入呢個共用檔，因為每個 CUDA 版本釘嘅版本唔同（例如 cu129 x86_64 要 `cuda-python==12.9.4`，cu130 要 13.0.3），放入去其他版本就裝唔到：cu130 x86_64 嘅 wheel 另外加 `runtime/paddle-constraints-cu130-x86_64.txt`（一樣附 hash）；cu129、cu126、cu118 嘅呢啲 package 用 Paddle wheel 自己釘嘅版本，唔核 hash。兩個檔都冇列嘅 package（某啲平台先要嘅）照舊由 PyPI 解析。已經符合 lock 嘅 Paddle 環境唔會因為呢啲檔重裝；檔案內容只記錄喺 setup 狀態，唔影響 setup 指紋。
+**PaddleOCR-VL**：`paddlepaddle-gpu`（或 CPU 版 `paddlepaddle`）3.3.1、`paddleocr[doc-parser]` 3.8.0、`paddlex` 3.8.0，裝喺自己嘅 Python 3.12 環境（`PADDLEOCR_PYTHON`）。PyPI 嘅 wheel（`paddleocr`、`paddlex`、CPU 版 `paddlepaddle`）用 lock 入面嘅 SHA-256 核驗。Paddle 自己嘅 GPU index 冇公布 hash，lock 只記大小並標明 `trust-on-first-use`：第一次下載時安裝器將下載到嘅 SHA-256 記入 `setup-state.json` 嘅 `trustOnFirstUse`，之後再下載同一個 wheel 唔同就拒絕安裝。如果 Paddle 真係重新發佈咗，刪咗嗰條紀錄再重跑。其他依賴（numpy、opencv 等）用 `runtime/paddle-constraints.txt` 固定版本，每個 Paddle wheel 都用：佢由一個用得嘅 Paddle 環境生成（`runtime/make_paddle_constraints.py`），每個版本附 PyPI 公布嘅 SHA-256，用 uv 裝就逐個核對，唔啱就唔裝；冇 uv、用 pip 就淨係固定版本、唔核 hash（pip 一見到 hash 就要求每個 package 都有）。Paddle wheel 自己釘死版本嘅 package（CUDA 嘅 `nvidia-*` wheel、`cuda-python`、`opt-einsum`）同淨係佢哋先拉入嚟嘅（`cuda-bindings`、`cuda-pathfinder`）唔放入呢個共用檔，因為每個 CUDA 版本釘嘅版本唔同（例如 cu129 x86_64 要 `cuda-python==12.9.4`，cu130 要 13.0.3），放入去其他版本就裝唔到：cu130 x86_64 嘅 wheel 另外加 `runtime/paddle-constraints-cu130-x86_64.txt`（一樣附 hash）；cu129、cu126、cu118 嘅呢啲 package 用 Paddle wheel 自己釘嘅版本，唔核 hash。兩個檔都冇列嘅 package（某啲平台先要嘅）照舊由 PyPI 解析。已經符合 lock 嘅 Paddle 環境唔會因為呢啲檔重裝；檔案內容只記錄喺 setup 狀態，唔影響 setup 指紋。
 
 **MLX 環境**另用 `runtime/mlx-requirements.txt` 固定全部套件版本同 wheel hash；呢個檔本身嘅 SHA-256 亦記喺 `runtime/ocr-lock.json`。uv 同 pip 都用 `--require-hashes` 安裝，唔會套用 Paddle 嘅「pip 只核版本」例外。`--check` 核對 Python 3.12、venv 隔離同全部固定套件版本；真正 Metal／模型載入留畀合成頁試跑。已配置嘅外部 MLX 環境只有完全符合先沿用，唔符合就另建受管理環境，唔改外部 venv。
 
@@ -148,8 +151,8 @@ PaddleOCR-VL 嘅 GPU wheel 喺 Paddle 自己嘅 index，按 NVIDIA driver 同 co
 
 | 模型 | Revision | 大小 |
 |---|---|---:|
-| `PaddlePaddle/PaddleOCR-VL-1.6` | `c5630abae1d940eafe0697512a0325494b02ab42` | 1,930,459,435 bytes（`model.safetensors` `85a479d5…`） |
-| `PaddlePaddle/PP-DocLayoutV3` | `7b48a7566925fa464281f930c58eee04fe2c862a` | 132,017,021 bytes（`inference.pdiparams` `70bd316b…`） |
+| `PaddlePaddle/PaddleOCR-VL-1.8` | `104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5` | 1,917,255,968 bytes（`model.safetensors` `f81de9c1…`） |
+| `PaddlePaddle/PP-DocLayoutV4` | `d77d29861881a39d6ca2585a586c34d8e0caffb1` | 135,557,882 bytes（`inference.pdiparams` `7d05848c…`） |
 
 安裝器預先下載到資料目錄 `paddle-models/`，再用 `PADDLE_VL_MODEL_DIR`、`PADDLE_LAYOUT_MODEL_DIR` 指畀 runner，所以 OCR 時唔會喺 GPU 隊列或者限時入面下載最新版。PaddleX 自己嘅 cache（`~/.paddlex/official_models`）入面核驗得到嘅檔案會 hard link（唔得就複製）過去，唔使再下載；cache 本身唔會改。
 
@@ -167,6 +170,7 @@ PaddleOCR-VL 嘅 GPU wheel 喺 Paddle 自己嘅 index，按 NVIDIA driver 同 co
 |---|---:|---|
 | Linux／WSL2，NVIDIA GPU（`cu130`） | 約 12 GB | Paddle GPU 環境 6.3 GB（實測：paddle 2.9 GB、NVIDIA 函式庫 2.6 GB）、兩個模型權重約 4.1 GB、llama.cpp CUDA 版連 runtime 約 1.5 GB（估計）、Python 約 0.3 GB。用源碼建置嘅 llama.cpp 約 0.3 GB，總數約 10.6 GB（實測） |
 | Linux／WSL2，CPU | 約 6 GB | 兩個模型權重約 4.1 GB、Paddle CPU 環境約 1.5 GB（估計；wheel 195 MB）、llama.cpp 約 41 MB |
+| macOS Apple Silicon（`--engine paddle-vision`） | 約 3 GB | PaddleOCR-VL-1.8 同 PP-DocLayoutV4 權重約 2.05 GB、Paddle CPU 環境約 1.2 GB（估計）、Python 約 0.3 GB；MLX 環境另約 0.8 GB |
 | macOS Apple Silicon（`--engine hunyuan-paddle`、native backend） | 約 5.7 GB | 兩個模型權重約 4.1 GB、Paddle CPU 環境約 1.2 GB（估計；wheel 105 MB）、llama.cpp 約 30 MB、Python 約 0.3 GB |
 | macOS Apple Silicon（MLX backend） | native 基礎上額外預留約 2.2 GB | 獨立 MLX Python 同依賴嘅保守安裝估算；沿用相同 Paddle 權重，唔重複下載模型 |
 | macOS（`--engine apple-vision`） | 0.2 GB 以內 | 核心 Python 環境，唔下載模型；估計上限 0.2 GB（計埋 uv 要下載 Python 3.12），uv 已經有 3.12 嗰陣實測 27 MB（Apple M5，2026-11-16） |
@@ -182,8 +186,8 @@ PaddleOCR-VL 嘅 GPU wheel 喺 Paddle 自己嘅 index，按 NVIDIA driver 同 co
 
 | 設定 | 意義 |
 |---|---|
-| `JYUT_OCR_ENGINE` | 公開路線名：`apple-vision`／`hunyuan-paddle`；Linux／WSL2 另可用 `hunyuan` |
-| `JYUT_OCR_ENGINES` | 內部引擎身份：`vision`、`hunyuan,paddle`，或 Linux／WSL2 嘅 `hunyuan`；唔係 CLI 路線名稱 |
+| `JYUT_OCR_ENGINE` | 公開路線名：macOS `paddle-vision`／`apple-vision`／`hunyuan-paddle`；Linux／WSL2 `hunyuan-paddle`，另可用 `hunyuan` |
+| `JYUT_OCR_ENGINES` | 內部底稿引擎身份：`paddle`（Paddle＋Vision 哨兵）、`vision`、`hunyuan,paddle`，或 Linux／WSL2 嘅 `hunyuan`；唔係 CLI 路線名稱 |
 | `JYUT_OCR_DEVICE` | 裝置要求：`auto`，或者明確揀嘅 `cpu`／`cuda`／`metal` |
 | `JYUT_OCR_PYTHON` | 一般腳本用嘅核心 venv Python |
 | `HUNYUAN_MODEL`、`HUNYUAN_MMPROJ`、`HUNYUAN_LLAMA_SERVER` | Hunyuan 模型、projector、llama-server |
@@ -201,7 +205,7 @@ PaddleOCR-VL 嘅 GPU wheel 喺 Paddle 自己嘅 index，按 NVIDIA driver 同 co
 
 **沿用舊設定**：安裝器淨係改值有變嘅 key，舊行一行都唔刪，其他行（包括佢唔識嘅行）原封不動，改之前將原檔備份去 `env-backups/`。一個 key 喺頂層得一行、嗰行又淨係設呢個值，安裝器就喺原位喺嗰行前面加 `# `，變做註解保留，上面加一行註解寫明日期同係安裝器取代咗佢（例如 `# HUNYUAN_LLAMA_SERVER: replaced by the jyut-ocr installer on 2026-11-16; the earlier line is kept below as a comment.`），下面緊接寫新嘅 `export`：你睇得到新舊兩個值，shell 淨係用新值。寫咗幾行、喺 `if`／`case`／function 入面、或者同其他命令擺喺同一行，安裝器一行都唔郁，喺檔尾加一行新值（上面一行註解講明）。之後再改，兩種寫法都係改返安裝器自己嗰行 `export`，唔會再加註解、亦唔會多一份舊行；用同一個設定重跑就乜都唔改。`env.sh` 本來冇嘅 key，安裝器喺檔尾加一行 `export`，上面冇註解；呢行第一次改值嗰陣，安裝器分唔出係佢自己寫嘅，所以照頂層得一行嘅做法保留做註解一次，之後先淨係改 `export`。`env.sh` 原本嘅權限照舊（例如 `0664` 改完仍然係 `0664`）；安裝器新開嘅 `env.sh` 同 `env-backups/` 入面嘅備份係 `0600`（淨係你自己讀寫得）。寫入之前用 `bash -n` 檢查：原檔語法啱而改完會錯，就停低報錯，乜都唔寫。舊技能寫嘅 `env.sh` 照讀：`PADDLEOCR_PYTHON`、`OCR_PHASE_*`、`PROOFREAD_*`、`HUNYUAN_*`、`OCR_HUNYUAN_*` 都保留；`OCR_PHASE_*` 等命令照原文保留，唔展開、唔執行。路徑只支援 `$HOME`／`${HOME}`，安裝器自己寫嘅路徑係絕對路徑。舊安裝器嘅路線名稱唔自動遷移：用新 `--engine` 明確重選，內部引擎身份同已存成品保持原樣。`env.sh` 係 symlink 嘅話，安裝器寫入佢指向嘅檔案，條 link 保留；指向唔存在嘅資料夾或者唔係普通檔案就停低報錯。
 
-**試跑**：初始化會檢查 Python、Pillow、PDF 渲染工具及所選引擎依賴，然後每個引擎用一張合成頁跑實際 OCR。只有全部引擎都輸出非空轉錄同合格逐頁 JSON，先將環境 fingerprint 及試跑證據寫入 `setup-state.json` 並標記就緒；`--check` 要每個引擎嘅證據都喺度兼冇改過。
+**試跑**：初始化會檢查 Python、Pillow、PDF 渲染工具及所選引擎依賴，然後每個引擎用一張合成頁跑實際 OCR。`paddle-vision` 會分別試 Paddle 同 Apple Vision，雖然 `JYUT_OCR_ENGINES=paddle` 仍然只有一份底稿引擎。只有全部要求嘅引擎都輸出非空轉錄同合格逐頁 JSON，先將環境 fingerprint 及試跑證據寫入 `setup-state.json` 並標記就緒；`--check` 要每個引擎嘅證據都喺度兼冇改過。
 
 - Hunyuan 試跑用已設定嘅 `OCR_HUNYUAN_SLOTS`，每個 slot 用 runner 預設嘅 16384 context：約 3,500 MiB 加每 slot 1,536 MiB（1 slot 約 5,036 MiB，16 slots 約 28,076 MiB）。`env.sh` 未有 `OCR_HUNYUAN_SLOTS` 嗰陣，安裝器按張卡嘅總顯存寫一個數（另留 2 GiB，最多 16），試跑過唔到就改返 1 再試；已有嘅數唔郁。Paddle 約要 12,288 MiB；MLX 暫用同一個保守值，計埋同時存在嘅 MLX server 同 Paddle layout worker。
 - macOS 試跑同 `run_ocr_phase.py` 共用 `vm_stat` 探測：只計 free、inactive、speculative，按實際 page size 換算；purgeable 同其他分類重疊，唔會再加。讀唔到就當未知，已有交接設定時交畀交接處理；冇交接就停低講明。Metal、MLX 同 Darwin native CPU 都共享呢個記憶體池。

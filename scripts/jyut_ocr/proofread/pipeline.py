@@ -97,6 +97,10 @@ from jyut_ocr.proofread.seal import (  # noqa: E402
     content_fidelity_on, decision_provenance, missing_engine_doubt, punctuation_fusion_summary,
     seal_page, sealed_inputs,
 )
+import vision_sentinel as _vision_sentinel
+
+SENTINEL_BLANK = "<vision-sentinel-confirmed-blank-page>"
+
 
 @dataclass
 class _PageState:
@@ -178,6 +182,9 @@ class _PageState:
     engines_silent: bool = False
     non_cjk: str = ""
     transcribing: bool = False
+    sentinel: dict[str, Any] = field(default_factory=dict)
+    sentinel_result: dict[str, Any] | None = None
+    sentinel_blank: bool = False
     mode: str = "merge"
     resolved: str = ""
     writer_text: str = ""
@@ -420,6 +427,8 @@ def _strip_heads_only_page(page: _PageState) -> None:
 
 def _seal_blank_or_uncorroborated(page: _PageState) -> dict[str, Any] | None:
     """Detect blank or uncorroborated pages and seal them without merging."""
+    if page.sentinel.get("flags"):
+        return None
     # A page carrying no text either engine can corroborate.  Two shapes:
     # genuinely blank (both engines silent) and unsupported (one engine emitted
     # a page of degenerate text the other never saw).  Both are sealed rather
@@ -517,24 +526,36 @@ def _transcribe_page(page: _PageState) -> None:
     # agreeing engines - but it is all that is available.  The same for a
     # page of text with no CJK (non_cjk), which the merge cannot align:
     # both drafts are its hint.
-    hint = (f"OCR 底稿（提示，非權威）：\n---\n{page.draft}\n---\n\n" if page.draft2 is None else
-            f"OCR 底稿 A（提示，非權威）：\n---\n{page.draft}\n---\n\n"
-            f"OCR 底稿 B（提示，非權威）：\n---\n{page.draft2}\n---\n\n")
+    sentinel_flags = page.sentinel.get("flags") or []
+    if sentinel_flags:
+        hint = ""
+    elif page.draft2 is None:
+        hint = f"OCR 底稿（提示，非權威）：\n---\n{page.draft}\n---\n\n"
+    else:
+        hint = (f"OCR 底稿 A（提示，非權威）：\n---\n{page.draft}\n---\n\n"
+                f"OCR 底稿 B（提示，非權威）：\n---\n{page.draft2}\n---\n\n")
     space_clause = space_clause_enabled(page.arguments)
     writer_system = WRITER_SYSTEM_SPACE_CLAUSE if space_clause else WRITER_SYSTEM
     ask = "睇頁圖，輸出呢一頁嘅忠實 Markdown 轉錄。"
+    if sentinel_flags:
+        ask += ("\n呢頁有自動頁面檢查旗標：" + ", ".join(sentinel_flags) +
+                "。唔好參考任何 OCR 文字，只按頁圖轉錄；原書印幾次就寫幾次。"
+                "如果真係全頁空白，只輸出 " + SENTINEL_BLANK + "。")
 
     def write(prompt: str) -> str:
         text, page.last_message = page.client.ask_answering(
             writer_system, prompt, page.render_bytes, page.arguments.max_tokens, kind="writer")
         page.add(page.last_message)
         text = strip_fence(text)
+        if sentinel_flags and text.strip() == SENTINEL_BLANK:
+            page.sentinel_blank = True
+            return ""
         if space_clause and text:
             text = restore_clause_spaces("", text, whole_page=True)
         return text
 
     page.writer_text = write(hint + ask)
-    if not page.writer_text and not page.non_cjk:
+    if not page.writer_text and not page.non_cjk and not sentinel_flags:
         # Asked once more with the image alone.  Measured on 廣州大典
         # GZDD011526001 p.405 (廣韻, two leaves of small dense type; engine B's
         # reply an HTTP 500): engine A read 56 characters, wrote 「鵲 鳥」 501
@@ -550,9 +571,9 @@ def _transcribe_page(page: _PageState) -> None:
                 f"NO HINT: with the OCR draft ({len(CJK(page.draft))} characters) as its hint the writer "
                 "answered nothing, so the page was transcribed from the image alone and no engine's "
                 "reading checks it - check it against the image")})
-    if not page.writer_text and not page.non_cjk:
+    if not page.writer_text and not page.non_cjk and not page.sentinel_blank:
         raise ProofreadError("writer returned empty output")
-    if not page.writer_text:
+    if not page.writer_text and not page.sentinel_blank:
         # Sealed, not failed (a blank page is), but not clean: the engines
         # read text the transcription does not hold.
         page.doubts.append({"kind": "non-cjk-text-not-transcribed", "detail": (
@@ -3713,6 +3734,28 @@ def _merge_format_and_enforce(page: _PageState, merge: _MergeState) -> None:
     page.doubts.extend(punctuation_doubts(page.punctuation_passes))
     page.doubts.extend(extra_copy_doubts(page.writer_text, page.draft, page.draft2))
 
+def _review_sentinel(page: _PageState) -> None:
+    flags = page.sentinel.get("flags") or []
+    remaining = []
+    repeat = None
+    if "repeated-run" in flags:
+        repeat = _vision_sentinel.repeated_run_detail(page.writer_text)
+        if repeat:
+            remaining.append("repeated-run")
+    page.sentinel_result = {
+        "flags": flags,
+        "status": "unresolved" if remaining else "resolved",
+        "remainingFlags": remaining,
+        "strategy": "image-only-transcription",
+        "blankConfirmed": page.sentinel_blank and not page.writer_text,
+        "repeatedRuns": page.sentinel.get("repeatedRuns") or [],
+    }
+    if remaining:
+        page.doubts.append({"kind": "vision-sentinel-unresolved", "detail": (
+            "VISION SENTINEL UNRESOLVED: the image-only transcription still repeats "
+            f"{repeat['window']!r}; no text was removed automatically - check the printed page and rule")})
+
+
 def _finalize_and_seal(page: _PageState) -> dict[str, Any]:
     """Run post-format checks, coverage review, note-number prompt, and seal page JSON/Markdown."""
     # Switch --loop-detector: each call with a rung given up in a loop.
@@ -3769,6 +3812,8 @@ def _finalize_and_seal(page: _PageState) -> dict[str, Any]:
     # cannot settle is a doubt on the page (image_review), sealed as such.
     if page.reviewing:
         page.writer_text, page.coverage_review = page.image_review(page.writer_text, "coverage-review")
+    if page.sentinel.get("flags"):
+        _review_sentinel(page)
     final_tables = [page.writer_text[a:b] for a, b in table_spans(page.writer_text)]
     table_mapping_current, table_correspondence = _content_fidelity.refresh_table_mapping(page.tables, final_tables)
     table_mapping_current = page.source_table_mapping_current and table_mapping_current
@@ -3802,6 +3847,7 @@ def _finalize_and_seal(page: _PageState) -> dict[str, Any]:
         "renderFile": str(page.job.render),
         "auditorClean": not page.doubts,
         "mode": page.mode,
+        **({"visionSentinel": page.sentinel_result} if page.sentinel_result else {}),
         # Switch --content-fidelity: its evidence, and whether it was settled
         # ("complete") or left a doubt ("doubt").  Absent with it off.
         **({"contentFidelityContract": _content_fidelity.CONTRACT_VERSION,
@@ -3973,6 +4019,7 @@ def _proofread_page_inner(
         table_orientation_mode=getattr(arguments, "table_orientation", "auto") or "auto",
         fidelity_on=fidelity_on,
         reviewing=fidelity_on,
+        sentinel=(getattr(arguments, "sentinel_pages", {}) or {}).get(job.scan_page) or {},
     )
     _prepare_engine_drafts(page)
     _strip_heads_only_page(page)
@@ -3981,7 +4028,7 @@ def _proofread_page_inner(
     if early_record is not None:
         return early_record
 
-    page.transcribing = page.draft2 is None or bool(page.non_cjk)
+    page.transcribing = page.draft2 is None or bool(page.non_cjk) or bool(page.sentinel.get("flags"))
     if page.transcribing:
         _transcribe_page(page)
     else:

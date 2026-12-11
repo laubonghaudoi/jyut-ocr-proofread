@@ -9,9 +9,12 @@ from typing import Mapping, Sequence
 
 DEFAULT_ROUTE = "hunyuan-paddle"
 DEFAULT_ENGINES = ("hunyuan", "paddle")
-ROUTES = {DEFAULT_ROUTE: DEFAULT_ENGINES, "apple-vision": ("vision",), "hunyuan": ("hunyuan",)}
+ROUTES = {DEFAULT_ROUTE: DEFAULT_ENGINES, "apple-vision": ("vision",), "paddle-vision": ("paddle",),
+          "hunyuan": ("hunyuan",)}
 BOOK_ENGINE_RECORD = "ocr-engines.json"
-ROUTE_GUIDANCE = "Choose --engine apple-vision or --engine hunyuan-paddle (Linux/WSL2 also supports --engine hunyuan)."
+ROUTE_GUIDANCE = ("Choose --engine apple-vision, --engine paddle-vision (PaddleOCR-VL reads the "
+                  "book; Apple Vision checks its pages on macOS) or --engine hunyuan-paddle "
+                  "(Linux/WSL2 also supports --engine hunyuan).")
 
 
 def require_supported_host(system: str | None = None, machine: str | None = None) -> None:
@@ -27,8 +30,9 @@ def route_engines(request: str, *, system: str | None = None, machine: str | Non
     require_supported_host(system, machine)
     if request not in ROUTES:
         raise ValueError(f"Retired or unknown OCR route {request!r}. {ROUTE_GUIDANCE}")
-    if request == "apple-vision" and system != "Darwin":
-        raise ValueError("Apple Vision requires Apple Silicon macOS; use --engine hunyuan-paddle on Linux/WSL2.")
+    if request in {"apple-vision", "paddle-vision"} and system != "Darwin":
+        raise ValueError("Apple Vision requires Apple Silicon macOS; use --engine hunyuan-paddle "
+                         "on Linux/WSL2.")
     if request == "hunyuan" and system == "Darwin":
         raise ValueError("Hunyuan-only is no longer a macOS route. " + ROUTE_GUIDANCE)
     return ROUTES[request]
@@ -38,7 +42,7 @@ def _record_engines(values: Sequence[str]) -> tuple[str, ...]:
     names = tuple(values)
     if len(names) == 2 and set(names) == set(DEFAULT_ENGINES):
         return DEFAULT_ENGINES
-    if names in (("vision",), ("hunyuan",)):
+    if names in (("vision",), ("hunyuan",), ("paddle",)):
         return names
     raise ValueError("This configuration/book uses a retired or invalid OCR engine combination. "
                      + ROUTE_GUIDANCE + " Keep the old book unchanged and use a new work directory.")
@@ -77,7 +81,7 @@ def engine_a(engines: Sequence[str]) -> str | None:
 
 def draft_a_directory(book: Path, engines: Sequence[str]) -> Path:
     return book / ("ocr-vision" if tuple(engines) == ("vision",) else
-                   "ocr-paddle" if engine_a(engines) else "ocr-hunyuan")
+                   "ocr-paddle" if "paddle" in engines else "ocr-hunyuan")
 
 
 def read_book_engine_record(book: Path) -> dict:

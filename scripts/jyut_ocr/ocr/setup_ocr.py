@@ -7,7 +7,8 @@ through setup(); inspect_setup() is read-only and never starts an OCR model.
 Linux/WSL2 installs both draft engines by default: HunyuanOCR (GGUF through a pinned
 llama.cpp llama-server) and PaddleOCR-VL (its own Python 3.12 environment and
 pinned weights). macOS requires native Apple Silicon and first asks the user
-to choose apple-vision or hunyuan-paddle. Intel Macs are unsupported.
+to choose paddle-vision, apple-vision or hunyuan-paddle. Intel Macs are
+unsupported.
 """
 from __future__ import annotations
 
@@ -108,7 +109,7 @@ STATE_SCHEMA = 2
 LOCK_SCHEMA = 2
 
 PYTHON_VERSION = "3.12"
-ENGINE_REQUESTS = ("hunyuan-paddle", "apple-vision", "hunyuan")
+ENGINE_REQUESTS = ("hunyuan-paddle", "paddle-vision", "apple-vision", "hunyuan")
 DEVICE_REQUESTS = ("auto", "cpu", "cuda", "metal")
 PADDLE_VL_BACKENDS = ("auto", "native", "mlx-vlm-server")
 # run_hunyuanocr.py's default --ctx-size; the context is per slot.
@@ -1981,6 +1982,13 @@ def engine_devices(engines: Sequence[str], devices: str | Mapping[str, str]) -> 
     return {engine: devices[engine] for engine in engines}
 
 
+def smoke_requirements(route: str, engines: Sequence[str],
+                       devices: Mapping[str, str]) -> tuple[tuple[str, ...], dict[str, str]]:
+    if route == "paddle-vision":
+        return ("paddle", "vision"), {**devices, "vision": "vision-managed"}
+    return tuple(engines), dict(devices)
+
+
 def environment_identity(options: SetupOptions, config: dict[str, str], engine: str | Iterable[str],
                          device: str | Mapping[str, str], lock: dict[str, Any]) -> dict[str, Any]:
     """The verified environment, and what the setup fingerprint covers.
@@ -2454,7 +2462,7 @@ def plan_engines(options: SetupOptions, existing: Mapping[str, str], lock: Mappi
         plan, paddle_notes = paddle_plan(lock, system=system, machine=machine, request=device_wanted, gpus=gpus)
         notes += paddle_notes
         if plan is None:
-            raise SetupError("The hunyuan-paddle route requires both engines on this platform; Linux/WSL2 can explicitly select --engine hunyuan.")
+            raise SetupError("PaddleOCR-VL is not available on this platform; Linux/WSL2 can use --engine hunyuan.")
         else:
             plan = replace(plan, backend=backend)
             devices["paddle"] = plan.device
@@ -2480,9 +2488,9 @@ def plan_engines(options: SetupOptions, existing: Mapping[str, str], lock: Mappi
 # built-in engine: both engines are the default).
 
 ENGINE_LABELS = {"hunyuan": "HunyuanOCR", "paddle": "PaddleOCR-VL", "vision": "Apple Vision"}
-# The two answers, as --engine takes them: the downloaded engines, or Apple
-# Vision alone.  (--engine hunyuan stays an explicit override, not an answer.)
-ENGINE_CHOICES = ("hunyuan-paddle", "apple-vision")
+# The three macOS answers, as --engine takes them. (--engine hunyuan stays an
+# explicit Linux/WSL2 override, not an answer.)
+ENGINE_CHOICES = ("paddle-vision", "hunyuan-paddle", "apple-vision")
 ENGINE_CHOICE_TRIES = 3
 
 
@@ -2520,7 +2528,11 @@ def engine_choice_options(options: SetupOptions, existing: Mapping[str, str], lo
             # reported when the answer is given, not here.
             engines, disk = choose_engines(request, system=system, machine=machine)[0], "disk not estimated"
         names = " and ".join(ENGINE_LABELS[engine] for engine in engines)
-        if request == "apple-vision":
+        if request == "paddle-vision":
+            text = (f"{names}, downloaded from Hugging Face: {disk}; it reads every page, and Apple "
+                    "Vision reads the same pages to check them for invented or missing text "
+                    "(page-level only, never a second draft); one draft a page, the single-engine workflow")
+        elif request == "apple-vision":
             text = (f"{names} only, built into macOS: no model download, {disk} for the Python environment; "
                     "one draft a page, the single-engine workflow")
         else:
@@ -2543,7 +2555,7 @@ def engine_choice_message(choices: Sequence[tuple[str, str]]) -> str:
 def ask_engine_choice(options: SetupOptions, existing: Mapping[str, str], lock: Mapping[str, Any], *,
                       system: str, machine: str) -> SetupOptions:
     """OPTIONS with the engines chosen: unchanged unless the choice is pending
-    (engine_choice_pending).  At a terminal the person is asked, 1 or 2; a
+    (engine_choice_pending).  At a terminal the person is asked, 1 to 3; a
     setup with no terminal stops with engine_choice_message.  Either way
     before any download or dependency install, and before env.sh says which
     engines there are."""
@@ -2556,7 +2568,7 @@ def ask_engine_choice(options: SetupOptions, existing: Mapping[str, str], lock: 
     for number, (request, text) in enumerate(choices, 1):
         print(f"  {number}) {text}  [--engine {request}]", file=sys.stderr)
     for _ in range(ENGINE_CHOICE_TRIES):
-        print(f"Enter 1 or {len(choices)}: ", end="", file=sys.stderr, flush=True)
+        print(f"Enter 1 to {len(choices)}: ", end="", file=sys.stderr, flush=True)
         answer = sys.stdin.readline()
         if not answer:
             break  # end of input: nobody is there to answer
@@ -2626,6 +2638,8 @@ def inspect_setup(options: SetupOptions) -> dict[str, Any]:
                 raise SetupError(engine_choice_message(
                     engine_choice_options(options, config, lock, system=system, machine=machine)))
             engines, devices, _, _, notes, _, _ = plan_engines(options, config, lock, system=system, machine=machine)
+        smoke_engines, smoke_devices = smoke_requirements(
+            engine_request(options.engine, config), engines, devices)
         if "paddle" in engines:
             wanted = choose_paddle_backend(paddle_backend_request(options.paddle_vl_backend, config),
                                            device_request(options.device, config), lock,
@@ -2636,7 +2650,7 @@ def inspect_setup(options: SetupOptions) -> dict[str, Any]:
         if missing:
             raise SetupError("Missing dependencies: " + ", ".join(missing))
         state = json.loads((options.config_dir / "setup-state.json").read_text())
-        identity = environment_identity(options, config, engines, devices, lock)
+        identity = environment_identity(options, config, smoke_engines, smoke_devices, lock)
         current = state.get("schema_version") == STATE_SCHEMA and state.get("fingerprint") == setup_fingerprint(identity)
         if current and state.get("status") == "pending-smoke":
             # Prepared (--prepare-only) for exactly this configuration: only the test is owed.
@@ -2648,10 +2662,10 @@ def inspect_setup(options: SetupOptions) -> dict[str, Any]:
         if not current or state.get("status") != "ready":
             raise SetupError("Saved setup/smoke is absent or stale for this configuration; rerun setup.")
         smokes = state.get("smoke") or {}
-        if any(engine not in smokes or not check_smoke(smokes[engine]) for engine in engines):
+        if any(engine not in smokes or not check_smoke(smokes[engine]) for engine in smoke_engines):
             raise SetupError("Saved OCR smoke artifacts are missing or changed; rerun setup.")
         return summary(engines, devices, options.config_dir / "env.sh",
-                       verified_at={engine: smokes[engine].get("completed_at") for engine in engines},
+                       verified_at={engine: smokes[engine].get("completed_at") for engine in smoke_engines},
                        **({"notes": notes} if notes else {}))
     except (SetupError, OSError, ValueError, KeyError, TypeError) as exc:
         return {"status": "action-required", "reason": str(exc)}
@@ -2672,6 +2686,7 @@ def _setup_locked(options: SetupOptions) -> dict[str, Any]:
     options = ask_engine_choice(options, existing, lock, system=system, machine=machine)
     engines, devices, plan, gpus, notes, engine_wanted, device_wanted = plan_engines(
         options, existing, lock, system=system, machine=machine)
+    smoke_engines, smoke_devices = smoke_requirements(engine_wanted, engines, devices)
     agent = os.environ.get("QWEN_CODE_MODEL", "").strip()
     if options.local_model is not None and agent and agent != options.local_model.name.strip():
         notes.append(f"This Qwen Code session runs {agent}, not --local-model-name {options.local_model.name}: "
@@ -2738,11 +2753,11 @@ def _setup_locked(options: SetupOptions) -> dict[str, Any]:
         except (OSError, ValueError):
             pass
     write_environment(environment_path, changed_keys(existing, config))
-    identity = environment_identity(options, config, engines, devices, lock)
+    identity = environment_identity(options, config, smoke_engines, smoke_devices, lock)
     fingerprint = setup_fingerprint(identity)
     smokes = prior.get("smoke") if isinstance(prior.get("smoke"), dict) else {}
     if prior.get("status") == "ready" and prior.get("fingerprint") == fingerprint and all(
-            engine in smokes and check_smoke(smokes[engine]) for engine in engines):
+            engine in smokes and check_smoke(smokes[engine]) for engine in smoke_engines):
         return summary(engines, devices, environment_path, smoke="already-verified",
                        **({"notes": notes} if notes else {}))
     state = {"schema_version": STATE_SCHEMA, "status": "pending-smoke", "identity": identity,
@@ -2757,7 +2772,7 @@ def _setup_locked(options: SetupOptions) -> dict[str, Any]:
     paddle_need = plan.need_mib if plan is not None and plan.gpu else PADDLE_NEED_MIB
     try:
         try:
-            state["smoke"] = run_smokes(options, config, engines, devices, fingerprint, paddle_need)
+            state["smoke"] = run_smokes(options, config, smoke_engines, smoke_devices, fingerprint, paddle_need)
         except (SetupError, OSError, ValueError) as first:
             if not (slots_chosen_here and config.get("OCR_HUNYUAN_SLOTS") != "1"):
                 raise
@@ -2767,11 +2782,11 @@ def _setup_locked(options: SetupOptions) -> dict[str, Any]:
                   f"({str(first).splitlines()[0]}); trying one slot.")
             config["OCR_HUNYUAN_SLOTS"] = "1"
             write_environment(environment_path, {"OCR_HUNYUAN_SLOTS": "1"})
-            identity = environment_identity(options, config, engines, devices, lock)
+            identity = environment_identity(options, config, smoke_engines, smoke_devices, lock)
             fingerprint = setup_fingerprint(identity)
             state.update({"identity": identity, "fingerprint": fingerprint, "updated_at": now()})
             atomic_json(state_path, state)
-            state["smoke"] = run_smokes(options, config, engines, devices, fingerprint, paddle_need)
+            state["smoke"] = run_smokes(options, config, smoke_engines, smoke_devices, fingerprint, paddle_need)
     except (SetupError, OSError, ValueError) as exc:
         state.update({"status": "action-required", "error": str(exc), "updated_at": now()})
         atomic_json(state_path, state)

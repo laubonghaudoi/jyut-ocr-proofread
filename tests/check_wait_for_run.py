@@ -937,6 +937,9 @@ def code_checks(problems: list[str], wait_for_run) -> None:
         "a script without build_parser() has its arguments declared in the wait":
             all(hasattr(__import__(module), "build_parser") or module in wait_for_run.OWN_PARSERS
                 for name, (_, module, _) in wait_for_run.SCRIPTS.items() if (ROOT / "scripts" / name).is_file()),
+        "ocr-book warnings reach the one-line result":
+            "Vision sentinel flagged" in wait_for_run.warnings_said(
+                ["[ocr-book] WARNING Vision sentinel flagged 1 page(s)"], ROOT / "ocr.log"),
         "its docstring documents each exit code":
             all(re.search(rf"^\s+{code}\s", wait_for_run.__doc__ or "", re.M) for code in (
                 wait_for_run.EXIT_DONE, wait_for_run.EXIT_FAILED, wait_for_run.EXIT_USAGE, wait_for_run.EXIT_STOPPED,
