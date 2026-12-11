@@ -76,7 +76,11 @@ with one line saying which, and nothing is removed:
   the person's now: the default cleanup still runs; --all is refused and
   says why.
 
---all removes the whole book folder (with everything in it) and the
+--all first keeps the book's run records - every text file the pipeline
+wrote there, the pictures not - in one archive beside the folder,
+run-records/BOOK-<PDF SHA-256, 12 figures>-<time>.tar.gz (write_records;
+--no-records: not), and is refused, nothing removed, when it cannot.  Then
+it removes the whole book folder (with everything in it) and the
 unedited X-draft.md, nothing else (X-圖/ stays with X.md): the last step
 after a delivery (SKILL.md; the user's decision of 2026-10-03: the work
 folder goes, X.md and X-doubts.md beside the PDF are the book, a repair in
@@ -115,6 +119,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 from dataclasses import dataclass, field
+import datetime as _dt
 import json
 import os
 from pathlib import Path
@@ -123,6 +128,7 @@ import shlex
 import shutil
 import stat
 import sys
+import tarfile
 from typing import Any, Mapping
 
 HERE = Path(__file__).resolve().parent
@@ -154,6 +160,20 @@ STAGING = re.compile(r"tmp[a-z0-9_]{6,}")
 EDITED = re.compile(r".+\.edited-[^/]+\.md")
 RENDERS_ONLY = "--renders-only"            # survey_pdf.py's switch that puts the renders back
 WIDTH = 64                                 # the listing's label column
+# --all keeps the book's run records first (write_records): every text file
+# the pipeline wrote - the sealed pages' records with each question put to
+# the proofreader and its answer, both engines' drafts, the profile, the
+# repair's and the finish's reports, the logs - in one archive outside the
+# folder, RECORDS_DIR beside it.  Not the pictures (renders, crops, scans,
+# the figures: they come back from the PDF) nor a file over RECORD_FILE_MAX.
+# Measured: a delivered book's errors could not be told apart - engine,
+# alignment or proofreading model - once --all had taken the folder: the
+# answers were gone (19 books, 2026-12-10).  About a tenth of the folder's
+# bytes, compressed far smaller: the text state of a 609-page book was 45 MB.
+RECORDS_DIR = "run-records"
+RECORD_SUFFIXES = frozenset({".json", ".jsonl", ".md", ".txt", ".log", ".csv", ".yaml", ".yml"})
+RECORD_SKIP_DIRS = frozenset({"renders", "raw-scans", "crops", "figures", ".git"})
+RECORD_FILE_MAX = 64 * 2 ** 20
 # The commands that work on a book: every script of this folder but the two the agent runs
 # alongside a run, which only read (wait_for_run.py; build_progress.py, which it calls, writes
 # proofreading.md and nothing the cleanup touches).
@@ -743,6 +763,43 @@ def glob_escape(text: str) -> str:
     return re.sub(r"([*?\[\]])", r"[\1]", text)
 
 
+def record_files(book: Path) -> list[Path]:
+    """The files write_records keeps: BOOK's text files (RECORD_SUFFIXES),
+    a file a link names read through it, outside the picture folders
+    (RECORD_SKIP_DIRS, *-crops) and at most RECORD_FILE_MAX bytes each."""
+    found = []
+    for root, folders, files in os.walk(book, followlinks=False):
+        folders[:] = sorted(f for f in folders if f not in RECORD_SKIP_DIRS and not f.endswith("-crops"))
+        for name in sorted(files):
+            path = Path(root) / name
+            if path.suffix.lower() in RECORD_SUFFIXES and path.is_file() and path.stat().st_size <= RECORD_FILE_MAX:
+                found.append(path)
+    return found
+
+
+def records_target(book: Path, manifest: Path) -> Path:
+    """Where write_records puts BOOK's records: RECORDS_DIR beside BOOK, named
+    by the book folder, the PDF's SHA-256 (its first 12 figures) and the time."""
+    sha = str(json.loads(manifest.read_text(encoding="utf-8")).get("source_sha256") or "")[:12]
+    stamp = _dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+    return book.parent / RECORDS_DIR / f"{book.name}-{sha}-{stamp}.tar.gz"
+
+
+def write_records(book: Path, target: Path, files: list[Path]) -> int:
+    """FILES of BOOK in one gzipped tar at TARGET (under BOOK's name, as
+    they lie in it), written aside and renamed into place; its bytes."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".partial")
+    try:
+        with tarfile.open(partial, "w:gz", dereference=True) as archive:
+            for path in files:
+                archive.add(path, arcname=f"{book.name}/{path.relative_to(book).as_posix()}", recursive=False)
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+    return target.stat().st_size
+
+
 def plan_all(book: Path, pdf: Path, copies: Copies) -> tuple[list[Item], list[Item]]:
     """--all: the whole book folder and the unedited X-draft.md, nothing else."""
     if copies.edited:
@@ -846,7 +903,7 @@ def execute(removed: list[Item], book: Path, beside: Path | None, whole: bool, d
 
 
 def clean(book: Path, *, mode: str = "default", dry_run: bool = False, keep_renders: bool = False,
-          after_finish: bool = False, inputs: Mapping[str, Any] | None = None) -> Result:
+          after_finish: bool = False, inputs: Mapping[str, Any] | None = None, records: bool = True) -> Result:
     """The command on BOOK (a folder, resolved).  AFTER_FINISH: called by
     finish_book.py right after its delivery, which holds the finish lock
     and has not written its report yet, so neither is checked, and INPUTS
@@ -901,6 +958,23 @@ def clean(book: Path, *, mode: str = "default", dry_run: bool = False, keep_rend
                         raise Refused(f"{path} is not under the book folder")
             lines = listing(book, pdf, removed, left, "would remove" if dry_run else "removing")
             freed = sum(item.size for item in removed)
+            kept_records = ""
+            if whole and records:
+                # The run records first: nothing goes unless they are kept.
+                files = record_files(book)
+                target = records_target(book, manifest)
+                if dry_run:
+                    kept_records = (f"; would keep the run records ({len(files)} files) in "
+                                    f"{target.parent}/{book.name}-*.tar.gz")
+                else:
+                    try:
+                        size = write_records(book, target, files)
+                    except (OSError, tarfile.TarError, ValueError) as error:
+                        raise Refused(f"the run records could not be kept in {target.parent} ({error}): --all "
+                                      "refused; --no-records removes the folder without them") from error
+                    kept_records = f"; run records kept in {target} ({len(files)} files, {mb(size)})"
+                lines.append(f"[clean] run records: {target if not dry_run else target.parent}"
+                             f" ({len(files)} files{'' if not dry_run else ', not written: dry run'})")
             if not dry_run and removed:
                 done: list[Item] = []
                 try:
@@ -921,7 +995,7 @@ def clean(book: Path, *, mode: str = "default", dry_run: bool = False, keep_rend
                 kept = ", ".join(i.label for i in left if "beside the PDF" in i.label and "draft" not in i.label)
                 why = (f"{'dry run - would remove' if dry_run else 'removed'} the whole book folder {book} and "
                        f"{summary(removed[1:]) or 'no draft copy'}: {'would free' if dry_run else 'freed'} "
-                       f"{mb(freed)}; left alone: {kept}")
+                       f"{mb(freed)}; left alone: {kept}{kept_records}")
             elif not removed:
                 when = _cleaned(book).get("when") or ""
                 why = f"freed 0.0 MB (nothing left to remove" + (f"; cleaned on {when}" if when else "") + \
@@ -949,7 +1023,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="remove the whole book folder and the unedited X-draft.md beside the PDF, nothing else "
                              "(the last step after a delivery, SKILL.md; refused when X.md or "
                              "X-doubts.md beside the PDF was edited or lies inside the folder, when the folder holds "
-                             "*.edited-*.md, backup-*/ or .git, or when a sealed page changed since final.md)")
+                             "*.edited-*.md, backup-*/ or .git, or when a sealed page changed since final.md); "
+                             f"the book's run records are kept first in {RECORDS_DIR}/ beside the folder")
+    parser.add_argument("--no-records", action="store_true",
+                        help=f"with --all: do not keep the run records in {RECORDS_DIR}/ first")
     return parser
 
 
@@ -964,7 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
               "--keep-renders: nothing removed", flush=True)
         return EXIT_USAGE
     result = clean(book, mode="all" if arguments.all else "default", dry_run=arguments.dry_run,
-                   keep_renders=arguments.keep_renders)
+                   keep_renders=arguments.keep_renders, records=not arguments.no_records)
     for line in result.lines:
         print(line)
     print(result.result, flush=True)

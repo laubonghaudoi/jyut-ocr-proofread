@@ -181,6 +181,7 @@ from jyut_ocr.finish import deliver as _deliver  # noqa: E402
 from jyut_ocr.finish import figures as _figures  # noqa: E402
 from jyut_ocr.finish import footnotes as _footnotes  # noqa: E402
 from jyut_ocr.finish import folio as _folio  # noqa: E402
+from jyut_ocr.finish import residue as _residue  # noqa: E402
 from jyut_ocr.core.ocr_markdown import SCAN_MARK_RE  # noqa: E402
 
 EXIT_DONE, EXIT_FAILED, EXIT_USAGE, EXIT_NOT_READY, EXIT_STOPPED = 0, 1, 2, 3, 4
@@ -199,8 +200,9 @@ WRITTEN_NAME = "written.json"              # the SHA-256 of each final.md and do
 WRITTEN_KEPT = 50                          # how many of them it remembers, per file
 CLEANED_NAME = "cleaned.json"              # clean_book.py's record of the fifth step
 FIGURES_JSON = "figures.json"              # finish/: the figures kept as pictures (scripts/_figures.py)
-FIGURES_SOURCE = "combined-figures.md"     # finish/: the repaired book with their image lines and footnotes
+FIGURES_SOURCE = "combined-figures.md"     # finish/: the repaired book with their image lines and footnotes, its loops and stamps out
 FOOTNOTES_JSON = "footnotes.json"          # finish/: the footnotes written, the pages left as printed (_footnotes.py)
+RESIDUE_JSON = "residue.json"              # finish/: the OCR loops and library stamps taken out (jyut_ocr/finish/residue.py)
 SCAN_FINAL = "final-scan.md"               # finish/: final.md with a <!-- scan N --> where each PDF page starts, delivered as X.md
 FOLIO_NAME = "folio.json"                  # finish/: each PDF page's printed page number (scripts/jyut_ocr/finish/folio.py), as X-folio.json
 # The repair's B4 mark of an unpaired note at a line's start (_repair_brackets.UNPAIRED_HEAD),
@@ -943,6 +945,12 @@ def finalize(book: Path, sealed: Sealed, inputs: Inputs, arguments: argparse.Nam
     relocate_fn = bool(getattr(arguments, "relocate_footnotes", False))
     placed, notes = _footnotes.convert(placed, renumber=renumber_fn)
     _write_if_changed(finish / FOOTNOTES_JSON, json.dumps(notes, ensure_ascii=False, indent=1) + "\n")
+    # What the delivered text must not carry: an OCR loop that got past
+    # phase 3, a digitising library's watermark and stamps.  Taken out of
+    # this copy, before the page markers go, so that final.md and X.md are
+    # both made from it; each cut a doubt (residue_items).
+    placed, residue = _residue.clean(placed)
+    _write_if_changed(finish / RESIDUE_JSON, json.dumps(residue, ensure_ascii=False, indent=1) + "\n")
     if placed != book_text:
         source = finish / FIGURES_SOURCE
         _write_if_changed(source, placed)
@@ -1010,6 +1018,8 @@ def finalize(book: Path, sealed: Sealed, inputs: Inputs, arguments: argparse.Nam
             "auditExit": code, "figures": len(figures), "pictures": len(pictures), "footnotes": notes["footnotes"],
             "footnotesRelabelled": notes["relabelled"], "footnotesAcrossPages": len(notes["crossPage"]),
             "notePagesLeft": len(notes["left"]), "unpairedNotes": unpaired,
+            "loopsCut": len(residue["loops"]), "loopCharactersCut": sum(c["cutCharacters"] for c in residue["loops"]),
+            "stampsCut": len(residue["stamps"]),
             "extractFigures": bool(getattr(arguments, "extract_figures", False)),
             "renumberFootnotes": renumber_fn,
             "relocateFootnotes": relocate_fn,
@@ -1172,6 +1182,7 @@ KINDS: dict[str, tuple[str, str]] = {
     "research-front-matter": ("research", "題名頁、題字頁嘅專名（題字者、書名、印章）"),
     "research-glyph": ("research", "淨靠字形定唔到嘅專名（人名、地名、官職）"),
     # characters
+    "repeated-passage-cut": ("text", "同一段字前後相連重複咗三次或以上（OCR 迴圈），淨係留咗第一次：要對圖核嗰度有冇漏字"),
     "TEXT-LOST": ("text", "兩個引擎都讀到嘅字唔見咗"),
     "table-characters-lost": ("text", "表格有兩個引擎都讀到嘅字唔見咗"),
     "reading-dropped": ("text", "一個引擎讀到嘅幾個字喺輸出冇咗"),
@@ -1257,6 +1268,7 @@ KINDS: dict[str, tuple[str, str]] = {
     "formatter-rejected": ("format", "格式化步驟被拒，嗰頁用咗退返嘅版本"),
     "structure-rejected": ("format", "結構步驟被拒，嗰頁用咗退返嘅版本"),
     "final-audit": ("format", "final.md 結構檢查錯誤"),
+    "library-stamp-cut": ("format", "掃描來源圖書館嘅數位化浮水印、館藏章、購買日期章同借書條（唔係原書內容），已經刪走"),
     "single-engine-boundary": ("format", "單引擎：同前一頁嘅接駁冇核實，留咗段落分隔，要對圖"),
     "AUDIT-ANNOTATED": ("format", "拼書稿結構檢查錯誤"),
     "gate-failed": ("format", "本書量唔到，一類修書規則冇做"),
@@ -1482,6 +1494,7 @@ def collect_items(book: Path, sealed: Sealed, *, single_engine: bool = False) ->
                           _clip(f"final.md 第 {error.get('line')} 行：{error.get('code')} {error.get('token') or ''}"),
                           "audit"))
     items.extend(figure_items(book))
+    items.extend(residue_items(book))
     # A page whose note numbers phase 3 already doubts (note-markers-unverified:
     # numbers the engines read and the page lacks) has its doubt already: 352 of
     # the 375 pages a historical monograph leaves as printed, 3 of 5 on a multi-volume archival compilation 2-5 (2026-10-24).
@@ -1571,6 +1584,62 @@ def figure_items(book: Path) -> list[Item]:
     return items
 
 
+def residue_items(book: Path) -> list[Item]:
+    """One doubt for each OCR loop and each library stamp finalize took out
+    of the text (finish/residue.json, jyut_ocr/finish/residue.py): what went
+    is listed, so the person can put it back."""
+    try:
+        residue = json.loads((book / FINISH_DIR / RESIDUE_JSON).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(residue, dict):
+        return []
+    items = []
+    for loop in residue.get("loops") or []:
+        items.append(Item("text", "repeated-passage-cut", loop.get("page"),
+                          f"「{loop.get('passage')}…」（每次 {loop.get('unitCharacters')} 字）連續寫咗 "
+                          f"{loop.get('copies')} 次，刪走第一次之後嘅 {loop.get('cutCharacters')} 字", "finish"))
+    for stamp in residue.get("stamps") or []:
+        what = "浮水印" if stamp.get("kind") == "watermark" else "館藏章"
+        items.append(Item("format", "library-stamp-cut", stamp.get("page"), f"{what}「{stamp.get('text')}」", "finish"))
+    return items
+
+
+# Doubts that say a page went another way than the merge it is built for -
+# a step undone, a reading cut or set aside, a page from one engine alone -
+# and so most likely carries what nobody checked: listed first in doubts.md
+# (要先核嘅頁) and named in a WARNING line, so that an agent that reads no
+# doubt list still passes them on.  On a 1946 periodical (2026-12) a loop of
+# eleven copies reached the text on such a page, its doubt one of 276 lines.
+FIRST_CHECKS = {
+    "repeated-passage-cut": "OCR 迴圈：同一段字重複，剪走咗",
+    "engine-b-truncated": "引擎 B 回覆截斷",
+    "engine-a-loop-dropped": "引擎 A 一段讀法係迴圈，嗰度淨係用引擎 B",
+    "unsupported-reading": "一個引擎嘅讀法自己重複，丟咗",
+    "engine-draft-missing": "缺一個引擎嘅底稿",
+    "formatter-rejected": "格式化步驟被拒，用咗退返嘅版本",
+    "structure-rejected": "結構步驟被拒，用咗退返嘅版本",
+}
+# A page phase 3 took whole from one engine, the two readings' order not
+# matching (proofread_pages: merge-order-conflict): no doubt says so.
+ORDER_CONFLICT_CHECK = "兩個引擎讀序對唔上，成頁淨係用一個引擎嘅讀法"
+
+
+def first_checks(sealed: Sealed, items: Sequence[Item]) -> dict[int, list[str]]:
+    """The pages to check first (FIRST_CHECKS, ORDER_CONFLICT_CHECK), each
+    with why, in page order."""
+    found: dict[int, list[str]] = {}
+    for scan in sorted(sealed.records):
+        if sealed.marker.get(scan, True) and str(sealed.records[scan].get("mode") or "").startswith(
+                "merge-order-conflict"):
+            found.setdefault(scan, []).append(ORDER_CONFLICT_CHECK)
+    for item in items:
+        why = FIRST_CHECKS.get(item.kind)
+        if why and item.page is not None and why not in found.get(item.page, []):
+            found.setdefault(item.page, []).append(why)
+    return dict(sorted(found.items()))
+
+
 def doubts_markdown(book: Path, sealed: Sealed, items: Sequence[Item], *, single_engine: bool = False) -> str:
     """doubts.md: what the pipeline could not settle, for the person who reads
     the book against the PDF - what most likely changes the text first: a
@@ -1611,6 +1680,12 @@ def doubts_markdown(book: Path, sealed: Sealed, items: Sequence[Item], *, single
     if not items:
         out += ["", "流程冇留低疑問。"]
         return "\n".join(out) + "\n"
+    first = first_checks(sealed, items)
+    if first:
+        out += ["", "## 要先核嘅頁", "",
+                "呢幾頁流程有大改動、退返舊版本，或者淨係得一個引擎嘅讀法，最可能有冇人核過嘅錯：請先對住原書核。",
+                "", "| 頁 | 點解 |", "|---|---|"]
+        out += [f"| {scan} | {'；'.join(why)} |" for scan, why in first.items()]
     # Every kind with its count, in the list's order.
     out += ["", "## 每類幾多項", "", "| 段 | 類 | 項 | 頁 |", "|---|---|---|---|"]
     for section, heading in SECTIONS:
@@ -1668,7 +1743,9 @@ def write_doubts(book: Path, sealed: Sealed, log: "Log", *, single_engine: bool 
     remember_written(book, DOUBTS, text.encode("utf-8"))
     _write_if_changed(book / DOUBTS, text)
     pages = sorted({item.page for item in items if item.page is not None})
+    first = first_checks(sealed, items)
     return {"items": len(items), "pages": len(pages), "noise": sum(1 for i in items if i.noise),
+            "firstChecks": {str(scan): why for scan, why in first.items()},
             "bySection": {section: sum(1 for i in items if i.section == section) for section, _ in SECTIONS},
             **({"keptAs": kept} if kept else {})}
 
@@ -1899,6 +1976,16 @@ def run(book: Path, arguments: argparse.Namespace, report: dict[str, Any],
     line = (f"{len(sealed.marker_pages())} pages in {FINAL} ({finalized['characters']} characters); "
             f"{doubts['items']} doubts on {doubts['pages']} pages in {DOUBTS}; repair {counts.get('edits', 0)} "
             "edits")
+    if finalized.get("loopsCut"):
+        line += (f"; {finalized['loopsCut']} OCR loop(s) cut ({finalized['loopCharactersCut']} characters of "
+                 "repeated copies)")
+    if finalized.get("stampsCut"):
+        line += f"; {finalized['stampsCut']} library stamp(s) taken out"
+    if doubts.get("firstChecks"):
+        checks = doubts["firstChecks"]
+        log.warning(f"{len(checks)} page(s) to check first against the PDF (要先核嘅頁 at the top of {DOUBTS}): "
+                    + "; ".join(f"p.{scan} {'、'.join(why)}" for scan, why in list(checks.items())[:20])
+                    + (f"; and {len(checks) - 20} more" if len(checks) > 20 else ""))
     if inputs.single_engine:
         line += "; single OCR engine; two-engine repair skipped; page joins unverified"
     if finalized["figures"]:

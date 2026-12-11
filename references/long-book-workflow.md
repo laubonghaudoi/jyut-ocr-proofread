@@ -155,8 +155,8 @@ Phase 3 封晒全書之後，`finish_book.py BOOK` 一條命令做五步，每�
 
 1. **拼書**：manifest 要嘅每頁都要封好（`complete`、封條完整、對住 manifest 嘅 render），未封 exit 3；封條壞咗、manifest 冇嘅封存頁、或者有完整性 v2 紀錄但驗唔過，exit 2。喺 `.assembled.partial/` 砌好、驗過先改名做 `assembled/`；對唔上而家封存頁嘅舊 `assembled/` 搬去 `assembled.stale-<時間>/`，唔刪。任何輸入喺 `assembled/` 入面就 exit 2。
 2. **修書**：`repair_book.py BOOK --output BOOK/repaired`（單引擎跳過）。
-3. **定稿**：照修書寫嘅 `boundaries.json` 移除 page marker，寫 `BOOK/final.md`，再跑 final audit（`audit_ocr_markdown.py --mode final`）。Audit 嘅錯誤係疑點（`final-audit`），唔係失敗：兩條路線都照交付，RESULT 行數住幾多個。同一份輸入再轉一次，喺每個 PDF 頁開頭留 `<!-- scan N -->`，寫 `finish/final-scan.md`（交付做 `X.md`）；修書嘅 book model 定到印刷頁碼就寫 `finish/folio.json`（交付做 `X-folio.json`）。兩樣都見〈頁碼標記〉。
-4. **疑問清單**：`BOOK/doubts.md` 按類同頁列晒定唔到嘅嘢：要查資料嘅專名、phase 3 同修書嘅疑點、修書之後仲有嘅計數、final audit 嘅錯誤；最可能要改字嘅排先。每類頭十項展開，其餘摺埋；書眉嘅雜訊摺喺最尾。`finish/doubts.json` 有齊每項。
+3. **定稿**：移除 page marker 之前，先喺修好嘅書剪走兩樣唔係原書嘅嘢（`scripts/jyut_ocr/finish/residue.py`，記入 `finish/residue.json`，每處一項疑點）：一段字前後相連寫咗三次或以上（每次 50 至 8,000 字、合共 300 字以上、唔喺表入面、唔跨頁），淨留第一次（`repeated-passage-cut`）；掃描來源圖書館嘅數位化浮水印「由國家圖書館數位化、典藏」（喺邊都刪），同成行淨係館藏章、購買或者贈送日期章、教育部補助章、書碼登錄號、借書條嘅行（`library-stamp-cut`；一行有章又有其他字就唔郁，表入面唔郁）。實測（2026-12-10，一個用本技能建成嘅文獻庫 4,135 份交付稿）：前後相連三次以上嘅長段 171 本書 273 處、合共多出約 31 萬字，睇過嘅 80 處全部係 OCR 迴圈；浮水印同館藏章 435 本書 844 處。兩次嘅唔剪：圖說之後正文重複、同一份文件印兩次都係真嘅（同一批稿有 775 對 200 字以上嘅）。之後照修書寫嘅 `boundaries.json` 移除 page marker，寫 `BOOK/final.md`，再跑 final audit（`audit_ocr_markdown.py --mode final`）。Audit 嘅錯誤係疑點（`final-audit`），唔係失敗：兩條路線都照交付，RESULT 行數住幾多個。同一份輸入再轉一次，喺每個 PDF 頁開頭留 `<!-- scan N -->`，寫 `finish/final-scan.md`（交付做 `X.md`）；修書嘅 book model 定到印刷頁碼就寫 `finish/folio.json`（交付做 `X-folio.json`）。兩樣都見〈頁碼標記〉。
+4. **疑問清單**：`BOOK/doubts.md` 按類同頁列晒定唔到嘅嘢：要查資料嘅專名、phase 3 同修書嘅疑點、修書之後仲有嘅計數、final audit 嘅錯誤；最可能要改字嘅排先。每類頭十項展開，其餘摺埋；書眉嘅雜訊摺喺最尾。`finish/doubts.json` 有齊每項。清單頂有〈要先核嘅頁〉：流程有大改動、退返舊版本或者淨得一個引擎讀法嘅頁（剪咗迴圈、引擎 B 回覆截斷、引擎 A 迴圈棄用、自己重複嘅讀法丟咗、缺底稿、格式化或者結構步被拒，同兩個引擎讀序對唔上、成頁淨用一個引擎讀法嘅頁），逐頁寫點解；`finish-book.log` 亦有一行 `WARNING` 列出呢啲頁。實測：一本 1946 年期刊第 5 頁迴圈重複十一次入咗定稿，佢嘅疑點係 276 行入面嘅一行。
 5. **清走**：PDF 隔籬嘅檔抄好之後，跑 `clean_book.py` 嘅預設清理（render 留低）。單引擎、`--keep-work`、`--no-deliver` 或者抄唔到就唔清。
 
 `final.md` 同 `doubts.md` 寫咗就係用戶嘅：再跑嗰陣，佢哋唔係上次寫嗰份（用戶改過、剔過），就搬去 `final.edited-<時間>.md`／`doubts.edited-<時間>.md`，唔蓋，RESULT 行講明。同一本書一次淨跑一個 `finish_book.py`：第二個喺寫任何嘢之前就 exit 2；收到 SIGTERM／SIGINT 即刻 exit 4，做咗嘅唔會冇。Exit：`0` 做完；`1` 一步驗唔過（log 喺 `finish/finish-book.log`），再跑都係咁；`2` 參數或者輸入錯；`3` 有頁未封；`4` 俾人停咗。
@@ -202,7 +202,7 @@ ATX 標題放喺收尾 `#` 之前，硬換行放喺行尾兩個空格或者 `\` 
 
 - **第 5 步（`finish_book.py` 自己做）**：兩份交付檔都抄到 PDF 隔籬先做（`--keep-work`、`--no-deliver`、單引擎或者抄唔到就唔做）。刪流程可以由 render 再切嘅圖（封存頁 folder 入面 phase 3 嘅裁圖，淨係認名：`page-NNNN-adjudication-NN.png`、`-chart-NN.png`、`-table-unread-NN.png`、`page-NNNN-stitch-NN.png`，其他圖係用戶嘅，唔郁；`repaired/crops/`、`book-profile-crops/`）、過時嘅 `assembled.stale-*/`、流程留低嘅暫存檔同草稿（`BOOK/draft.md`，同 PDF 隔籬流程寫、冇改過嘅 `X-draft.md`）；留低文字狀態（封存頁、底稿、`repaired/`、`assembled/`、profile、manifest、`finish/`、`final.md`、`doubts.md`）、log、`backup-*/` 同任何唔係流程寫嘅嘢，同 render，方便原地修書：修書會逐頁驗 render 對 manifest，而由 PDF 再 render 淨係同一個 pdftoppm 先出同一啲 bytes。`--clean-renders` 連 render 都刪；自己跑 `clean_book.py BOOK`（第 5 步未有之前封好嘅書，或者用戶想刪 render）預設連 render 都刪，加 `--keep-renders` 先留。RESULT 行尾：清咗係 `; freed M MB`，刪到一半停咗係 `; cleanup stopped`（WARNING 行講點清埋），冇做係 `; work kept`；清唔到係 WARNING，唔當失敗。實測（du）：609 頁嘅書 635 MB 入面約 460 MB 會刪走，其中 132 MB 係 render。
 - **render 刪咗之後**：再跑 `finish_book.py` 會 exit 2，嗰行寫好成條 command `survey_pdf.py PDF MANIFEST_DIR --renders-only`（`PDF` 係 manifest 記住嘅 `source_pdf`，`MANIFEST_DIR` 係 manifest 所在嘅 folder，通常係 `BOOK`）：淨係補返冇咗嘅 render，逐頁對 manifest 嘅 `render_sha256`，唔改 manifest 同 survey report；pdftoppm 出唔返同一啲 bytes 就 exit 2，講明兩個 pdftoppm 版本，本書冇得原地修。
-- **`clean_book.py BOOK --all`（交付之後最後一步）**：成個 `BOOK` 連未改過嘅 `X-draft.md` 一齊刪，PDF 隔籬嘅 `X.md`、`X-doubts.md`、`X-圖/` 留低（用戶 2026-10-03 決定：交付檔就係本書，唔再原地修書）。
+- **`clean_book.py BOOK --all`（交付之後最後一步）**：先將本書嘅作答紀錄打包放喺 `BOOK` 隔籬嘅 `run-records/BOOK-<PDF SHA-256 頭 12 位>-<時間>.tar.gz`：流程寫嘅全部文字檔（每頁封存紀錄，入面有問校對者嘅每條題同答案；兩個引擎嘅底稿；profile；修書同定稿嘅報告；log），唔包圖（render、裁圖、掃描圖、`figures/`），單個檔大過 64 MB 都唔包。寫唔到就拒絕（exit 3），乜都冇刪；加 `--no-records` 就唔留。原因：19 本書交付之後想分清錯係引擎、對齊定係校對模型造成，工作夾已經刪咗，答案冇得查（2026-12-10）。之後成個 `BOOK` 連未改過嘅 `X-draft.md` 一齊刪，PDF 隔籬嘅 `X.md`、`X-doubts.md`、`X-圖/` 留低（用戶 2026-10-03 決定：交付檔就係本書，唔再原地修書）。
 - **拒絕（exit 3，乜都冇刪）**：上次 `finish_book.py` 唔係 exit 0；PDF 搵唔到或者 hash 唔啱（掃描圖資料夾開嘅書冇 PDF，一定係呢個：見〈三次交付同本書目錄〉）；有 `finish_book.py` 或者其他程序仲用緊本書（`wait_for_run.py` 同 `tail -f` 唔計）；PDF 隔籬嘅交付檔唔喺度。`--all` 另外：`X.md`、`X-doubts.md` 或者 `X-圖/` 嘅圖用戶改過或者刪咗；PDF 或者交付檔喺 `BOOK` 入面；`BOOK` 有 `*.edited-*.md`、`backup-*/` 或者 `.git`；`final.md` 之後有頁重新封過。照講畀用戶知，唔好自己刪。
 - 刪到一半停咗（exit 1）：照嗰行講嘅再跑同一條命令，已刪嘅列晒。`BOOK/cleaned.json` 記刪咗乜、留低乜、慳返幾多、點續（停咗一半都寫，加 `stopped`）；stdout 最尾 `[clean] RESULT exit=N DONE|STOPPED|REFUSED ...`。`--dry-run` 淨係列。
 
@@ -251,6 +251,7 @@ ATX 標題放喺收尾 `#` 之前，硬換行放喺行尾兩個空格或者 `\` 
 
 **字**：
 
+- `repeated-passage-cut`：定稿嗰陣，一段字前後相連重複咗三次或以上，淨留第一次（OCR 迴圈；疑點寫低每次幾多字、重複幾多次、剪咗幾多字）。對住原書睇嗰頁：迴圈通常由引擎讀漏咗一段之後開始，第一次之後嘅字可能有漏。
 - `TEXT-LOST`、`table-characters-lost`：兩個引擎都讀到嘅字唔見咗（表格入面嗰啲另計）。結構步寫嘅表少咗佢收到嘅表格字，亦記做 `table-characters-lost`，個表照收；正文少字先退返。
 - `reading-dropped`：合併完，一個引擎讀到嘅三個字或以上冇咗（偏好、裁決答案或者次序衝突揀咗另一邊）。
 - `same-reading-written-differently`：同一個讀法全書寫成幾樣，最少一處可能錯。
@@ -297,7 +298,7 @@ ATX 標題放喺收尾 `#` 之前，硬換行放喺行尾兩個空格或者 `\` 
 
 **圖**：`figure-kept`（`--extract-figures`：淨留圖片，入面嘅字冇轉寫）。
 
-**格式同步驟**：`formatter-rejected`、`structure-rejected`（格式化或者結構步被拒，嗰頁用退返嘅版本）、`final-audit`（`final.md` 嘅結構檢查錯誤：逐項對住 `final.md` 改）、`AUDIT-ANNOTATED`（拼書稿嘅結構檢查錯誤）、`single-engine-boundary`（單引擎：同前一頁嘅接駁冇核實，留咗分段）、`gate-failed`（本書量唔到，一類修書規則冇做：唔使做嘢）、`detector-unmatched`（自動檢查見到問題，但冇規則處理）。
+**格式同步驟**：`formatter-rejected`、`structure-rejected`（格式化或者結構步被拒，嗰頁用退返嘅版本）、`final-audit`（`final.md` 嘅結構檢查錯誤：逐項對住 `final.md` 改）、`library-stamp-cut`（刪走咗嘅數位化浮水印、館藏章、日期章同借書條，原文照錄；真係書嘅字先補返）、`AUDIT-ANNOTATED`（拼書稿嘅結構檢查錯誤）、`single-engine-boundary`（單引擎：同前一頁嘅接駁冇核實，留咗分段）、`gate-failed`（本書量唔到，一類修書規則冇做：唔使做嘢）、`detector-unmatched`（自動檢查見到問題，但冇規則處理）。
 
 ## 用戶決定嘅規則（decisionChanges）
 

@@ -40,7 +40,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 3. **Book profile**（長步驟；`<=4` 頁嘅短檔唔使；B 套加 `--backend http`，冇 `PROOFREAD_MAX_INFLIGHT` 先再加 `--workers N`；A 套有 subagent 就加 `--max-bundles N`）：`"$JYUT_OCR_PYTHON" scripts/book_profile.py BOOK/renders BOOK/ocr-paddle BOOK/ocr-hunyuan BOOK/book-profile.json > BOOK/profile.log 2>&1`，用 `wait_for_run.py BOOK/book-profile.json BOOK/profile.log` 等。
 4. **逐頁校對**（長步驟）：`"$JYUT_OCR_PYTHON" scripts/proofread_pages.py BOOK/renders BOOK/ocr-paddle BOOK/proofread --draft2-directory BOOK/ocr-hunyuan > BOOK/proofread.log 2>&1`，用 `wait_for_run.py BOOK/proofread BOOK/proofread.log --progress BOOK` 等。B 套加 `--backend http`（冇 `PROOFREAD_MAX_INFLIGHT` 先再加 `--max-inflight N`）。A 套：有 subagent 就加 `--max-bundles N`；呢本書未有封好嘅頁（`BOOK/proofread` 入面冇 `page-*.json`）就再加 `--same-print-marks --unmarked-page-sample`（兩個引擎一致嘅位同無標點嘅頁少問啲標點題，見 `references/long-book-workflow.md`〈開關〉），已經有封好嘅頁就照返之前嗰條 command，唔好中途加減。用戶要求先加 `--content-fidelity on`（每頁多三條整頁睇圖題，見 `references/content-fidelity.md`）。全部頁封好，佢自己接跨頁表格。缺引擎 B 底稿嘅頁唔封（exit 1，WARNING 列出頁碼）：等第 2 步做完再跑同一條。
 5. **定稿**（一律放背景，唔好前景跑）：`"$JYUT_OCR_PYTHON" scripts/finish_book.py BOOK > BOOK/finish.log 2>&1`，用 `wait_for_run.py BOOK BOOK/finish.log` 等；exit 碼照七。第 4 步封好嘅 `BOOK/proofread/page-*.md` **唔係交付稿**：校對淨係合併漢字，兩個引擎讀到嘅數字、外文同假名係呢步修書先補返（實測一頁外文書目封頁 0 個數字，定稿 74 個）。交付、計分或者比較都一定要用 `final.md`／`X.md`，唔好自己砌封頁；頁碼唔連續（例如評測抽頁）就每段連續頁開一本書。
-6. **交付同清走**：exit 0 之後，有 `WARNING` 先 `grep -n WARNING BOOK/finish/finish-book.log`；跟住 `"$JYUT_OCR_PYTHON" scripts/clean_book.py BOOK --all`（成個 `BOOK` 刪走，淨係留 PDF 隔籬嘅交付檔），再照九交付。掃描圖資料夾開嘅書唔跑佢（冇 PDF，佢 exit 3：交付檔淨係喺 `BOOK`）。
+6. **交付同清走**：exit 0 之後，有 `WARNING` 先 `grep -n WARNING BOOK/finish/finish-book.log`；跟住 `"$JYUT_OCR_PYTHON" scripts/clean_book.py BOOK --all`（先將作答紀錄打包去 `BOOK` 隔籬嘅 `run-records/`，再成個 `BOOK` 刪走，淨係留 PDF 隔籬嘅交付檔），再照九交付。掃描圖資料夾開嘅書唔跑佢（冇 PDF，佢 exit 3：交付檔淨係喺 `BOOK`）。
 
 **標點融合**（量度或用戶指定先加）：第 4 步可加 `--punctuation-mode auto|split|fused`，兩套都支援。預設 `auto` 保持 A 套一次答「數標點＋插標點」、B 套分兩次問；`split` 明確拆開，`fused` 一次問晒。融合答案過唔到格式或點算檢查，就返去分開問；改字、標點數量、雙圈同導引點照原本守門，唔因為融合而放寬。兩次實驗要用全新輸出目錄；模式改咗唔可以續用另一模式嘅封頁。詳見 `references/long-book-workflow.md`〈逐頁校對（proofread_pages.py）〉。
 
@@ -106,7 +106,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 
 開關（新書唔使加）：`--proofread`、`--renders`、`--ocr-a`、`--ocr-b`、`--profile`、`--page-manifest`（輸入唔喺慣用位置先用）、`--single-engine`、`--workers`、`--extract-figures`、`--renumber-footnotes`、`--relocate-footnotes`（用戶要求先加）、`--no-scan-marks`（交冇頁碼標記嘅 `X.md`，用戶要求先加）、`--no-deliver`、`--keep-work`、`--clean-renders`。
 
-`clean_book.py BOOK --all`：0 做完；1 刪到一半停咗：再跑；3 拒絕、乜都冇刪（例如用戶改過 `X.md`，`BOOK` 有 backup、`*.edited-*.md` 或者 `.git`）：照講畀用戶知，唔好自己刪，亦唔好為咗清走而改 `X.md`；2 參數錯。另有 `--dry-run`、`--keep-renders`。
+`clean_book.py BOOK --all`：0 做完；1 刪到一半停咗：再跑；3 拒絕、乜都冇刪（例如用戶改過 `X.md`，`BOOK` 有 backup、`*.edited-*.md` 或者 `.git`，或者 `run-records/` 寫唔到）：照講畀用戶知，唔好自己刪，亦唔好為咗清走而改 `X.md`；2 參數錯。另有 `--dry-run`、`--keep-renders`、`--no-records`（唔留作答紀錄，用戶要求先加）。
 
 ## 八、續跑（斷咗、新 session）
 
@@ -118,7 +118,7 @@ description: 將歷史中文 PDF（或者掃描圖資料夾）忠實轉成 Markd
 
 ## 九、同用戶講嘢
 
-- **交付要短**：`X.md`、`X-doubts.md` 喺邊（冇抄到就講 WARNING 嘅原因；掃描圖書係 `BOOK/final.md`、`BOOK/doubts.md`，講埋 `BOOK` 留低咗）、入書幾多頁、幾多項疑問喺幾多頁（`finish_book.py` 嗰行有齊）、清走咗幾多 MB；有圖（`--extract-figures`）就講 `X-圖/` 喺邊、幾多幅，圖入面嘅字冇轉寫，連圖攞走咗嘅字（例如影印原件嘅轉寫）`X-doubts.md` 逐行列住；講明冇逐頁視覺核對（唔可以話有），定唔到嘅位喺 `X-doubts.md`，要對住原書核。有 `WARNING` 就照講（例如改過嘅 `final.md` 搬咗去 `final.edited-<時間>.md`）；PDF 真係缺頁就講明，唔好自己補。唔好將 `final.md`、`doubts.md` 或者 log 成段讀入對話。交付檔唔好 `git add` 或者 commit。
+- **交付要短**：`X-doubts.md` 頂有〈要先核嘅頁〉（`finish-book.log` 亦有一行 `WARNING` 列出）就第一句講：邊幾頁、點解，叫用戶先核呢幾頁。之後講 `X.md`、`X-doubts.md` 喺邊（冇抄到就講 WARNING 嘅原因；掃描圖書係 `BOOK/final.md`、`BOOK/doubts.md`，講埋 `BOOK` 留低咗）、入書幾多頁、幾多項疑問喺幾多頁（`finish_book.py` 嗰行有齊）、清走咗幾多 MB；有圖（`--extract-figures`）就講 `X-圖/` 喺邊、幾多幅，圖入面嘅字冇轉寫，連圖攞走咗嘅字（例如影印原件嘅轉寫）`X-doubts.md` 逐行列住；講明冇逐頁視覺核對（唔可以話有），定唔到嘅位喺 `X-doubts.md`，要對住原書核。有 `WARNING` 就照講（例如改過嘅 `final.md` 搬咗去 `final.edited-<時間>.md`）；PDF 真係缺頁就講明，唔好自己補。唔好將 `final.md`、`doubts.md` 或者 log 成段讀入對話。交付檔唔好 `git add` 或者 commit。
 - 校對期間嘅進度稿 `BOOK/proofreading.md`：用戶問先講，或者最多每個鐘講一次。
 - 交付之後有網：`X-doubts.md`〈要查資料嘅專名〉嘅專名淨係用文字搜尋（唔好放大頁圖睇），查到就一兩句話畀用戶知，唔改 `X.md`。
 - 用戶叫你改一個字：喺 `X.md` 全書搜同形同一字之差（`<!-- scan N -->` 可能夾喺字中間，搜嗰陣當佢唔存在，改嗰陣留喺原位），逐處列畀用戶核，唔做全域替換；改完淨係跑 `"$JYUT_OCR_PYTHON" scripts/audit_ocr_markdown.py X.md --mode final --summary-only`，唔好為咗核而再跑 `finish_book.py`。

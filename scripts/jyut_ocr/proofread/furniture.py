@@ -24,6 +24,7 @@ from jyut_ocr.proofread.core import (  # noqa: E402
     LOOPED_READING, NUMERAL_CHARS, UNCORROBORATED_MINIMUM, WHOLE_PAGE_FURNITURE_LABELS,
     distinct_ngram_ratio, layout_index, load_blocks, profile_section, strip_grounding,
 )
+from jyut_ocr.proofread import loop_watch as _loop_watch  # noqa: E402
 from jyut_ocr.proofread.variants import variant_fold  # noqa: E402
 from jyut_ocr.proofread.adjudicate import (  # noqa: E402
     align_drafts, fuse_numeral_runs, gram_counts,
@@ -145,6 +146,44 @@ LOOP_MIN_COPIES = 5
 LOOP_MIN_CHARS = 1000
 LOOP_PATTERN = re.compile(r"(.{1,%d}?)\1{%d,}" % (LOOP_PERIOD_MAX, LOOP_MIN_COPIES - 1), re.DOTALL)
 LOOP_MARKUP = re.compile(r"<[^<>]*>")
+# A loop of a passage: a unit longer than LOOP_PERIOD_MAX, back to back
+# LONG_LOOP_MIN_COPIES times or more and LOOP_MIN_CHARS characters or more in
+# all, that runs to the text's end (only blank after it; its last copy may be
+# cut short).  Measured on a 1946 periodical (16 pages, 2026-12): engine B's
+# reply for p.5 ended at its token budget (finish reason length) after writing
+# one passage of 755 characters eleven times over, 8,300 characters from
+# character 8,155 to its end; LOOP_PATTERN looks at units of LOOP_PERIOD_MAX
+# at most, so the cut-off reading was merged whole, the passage reached the
+# delivered text eleven times, and with it engine B's 〇 for every mark of the
+# page (190 of them).  On the calibration corpus (2026-12-10: 5,625 distinct
+# engine-B page files and 5,451 engine-A ones) such a unit three times or more
+# is found once - a table, rows of 278 characters 3.98 times, with 2,050
+# characters of the page after it - and on no text to its end: so only a loop
+# that runs to the end is one (loop_watch.loop_at, which looks there and only
+# there).  A unit of at most LOOP_PERIOD_MAX is LOOP_PATTERN's, as before.
+LONG_LOOP_MIN_COPIES = 3
+LONG_LOOP_PERIOD_MAX = 8000
+# loop_at's least repetition: that of the shortest such unit's copies (the
+# whole loop's LOOP_MIN_CHARS is checked after).
+LONG_LOOP_RULE = _loop_watch.Rule(copies=LONG_LOOP_MIN_COPIES,
+                                  repeated=(LONG_LOOP_MIN_COPIES - 1) * (LOOP_PERIOD_MAX + 1), probe=48,
+                                  period_max=LONG_LOOP_PERIOD_MAX, step=1, tries=64)
+
+
+def long_loop_at_end(text: str) -> tuple[int, int, str] | None:
+    """(start, end, unit) of the loop of a passage TEXT ends in (see
+    LONG_LOOP_MIN_COPIES), or None: start is where its first copy begins,
+    end is the text's length (the blank after it included)."""
+    body = text.rstrip()
+    found = _loop_watch.loop_at(body, LONG_LOOP_RULE)
+    if found is None or found["period"] <= LOOP_PERIOD_MAX:
+        return None
+    period = found["period"]
+    start = found["repeatsFrom"] - period
+    if start < 0 or period + found["repeatedChars"] < LOOP_MIN_CHARS:
+        return None
+    unit = body[start:start + period]
+    return (start, len(text), unit) if loop_holds_text(unit) else None
 
 
 def find_loops(text: str) -> list[tuple[int, int, str]]:
@@ -153,14 +192,18 @@ def find_loops(text: str) -> list[tuple[int, int, str]]:
     LOOP_MIN_COPIES times or more and LOOP_MIN_CHARS characters or more in
     all.  A last copy cut short is part of the loop only where nothing but
     blank follows it (the engine's tokens ran out in the middle of it); text
-    after it is the page's."""
+    after it is the page's.  And a passage's loop at the text's end
+    (long_loop_at_end), unless a shorter unit's loop reaches into it."""
     if len(text) < LOOP_MIN_CHARS:
         return []
-    found = []
+    found: list[tuple[int, int, str]] = []
+    passage = long_loop_at_end(text)
     at = 0
     while True:
         match = LOOP_PATTERN.search(text, at)
         if match is None:
+            if passage is not None and (not found or found[-1][1] <= passage[0]):
+                found.append(passage)
             return found
         start, end, unit = match.start(), match.end(), match.group(1)
         if not loop_holds_text(unit):

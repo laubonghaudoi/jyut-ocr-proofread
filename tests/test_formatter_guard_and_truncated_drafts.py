@@ -756,6 +756,67 @@ class TruncatedEngineBTests(unittest.TestCase):
         self.assertEqual(pp.CJK(text), body + "謹奏")
         self.assertNotIn("口口", text)
 
+    def test_cut_off_draft_looping_a_passage_is_cut_after_its_first_copy(self):
+        # A 1946 periodical p.5: engine B read the page, went back to a
+        # passage of 755 characters and wrote it eleven times until its
+        # tokens ran out.  The unit is longer than LOOP_PATTERN's, so the
+        # reply used to be merged whole and the passage reached the delivered
+        # text eleven times.  Now the loop is cut after its first copy.
+        passage = "".join(chr(0x5000 + 7 * i) for i in range(300))
+        head = "臣查此等字跡任承恩既經搜出"
+        tail = "今移送臣處謹奏"
+        b = head + passage * 4 + passage[:120]
+        record, text, client = self.run_page(head + passage + tail, b,
+                                             {"truncated": True, "finishReason": "length"})
+        self.assertEqual(record["mode"], "merge")
+        detail = [d for d in record["doubts"] if d["kind"] == "engine-b-truncated"][0]["detail"]
+        self.assertIn(f"from character {len(head)} on it wrote", detail)
+        self.assertIn(f"merged up to there ({len(head) + len(passage)} of its {len(b)} characters", detail)
+        self.assertEqual(pp.CJK(text), head + passage + tail)
+        self.assertEqual(text.count(passage[:20]), 1)
+
+    def test_passage_loop_no_longer_takes_the_page_with_its_circles(self):
+        # The same page's other half: engine B wrote 〇 for every mark of the
+        # page, engine A the marks.  With the loop in its reading the two did
+        # not align (an order conflict), the page was taken whole from one
+        # engine, and the loop and engine B's 〇 reached the text (on the
+        # periodical: eleven copies and 190 circles).  Cut, the page merges
+        # and each lone circle is a mark (is_lone_circle), not a character.
+        clauses = ["".join(chr(0x5200 + (37 * (15 * k + i)) % 9000) for i in range(15)) for k in range(26)]
+        a = "".join(c + "，。"[k % 2] for k, c in enumerate(clauses))
+        loop = "".join(c + "〇" for c in clauses[5:20])
+        b = "".join(c + "〇" for c in clauses[:20]) + loop * 3 + loop[:200]
+        for prefer in ("A", "B"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                job, args = page(root, a, b, blocks=[("text", a, [0.1, 0.1, 0.9, 0.9])])
+                args.prefer_engine = prefer
+                (root / "b.json").write_text(json.dumps({"truncated": True, "finishReason": "length"}),
+                                             encoding="utf-8")
+                record, text = run(job, args, Fake(writer=a, format=lambda u, n: between(u)))
+            self.assertEqual(record["mode"], "merge", prefer)
+            self.assertEqual(text.count(clauses[5]), 1, prefer)
+            self.assertNotIn("〇", text, prefer)
+            self.assertEqual(pp.CJK(text), "".join(clauses), prefer)
+
+    def test_passage_loops_are_cut_only_at_the_text_end(self):
+        passage = "".join(chr(0x5000 + 7 * i) for i in range(300))
+        looped = "前文" + passage * 3 + passage[:150]
+        self.assertEqual(pp.find_loops(looped), [(2, len(looped), passage)])
+        self.assertEqual(pp.cut_engine_b_loops(looped + "\n")[0], "前文" + passage)
+        # Text after the copies is the page's: a passage printed (or read)
+        # three times over in mid-page is no loop cut here.
+        self.assertEqual(pp.find_loops(looped + "\n後文一行仍屬本頁"), [])
+        # Two copies are not enough, nor a passage of at most LOOP_PERIOD_MAX
+        # three times (LOOP_PATTERN's: five times or more).
+        longer = passage + "".join(chr(0x6000 + 7 * i) for i in range(300))
+        self.assertEqual(pp.find_loops("前文" + longer * 2 + longer[:200]), [])
+        short = passage[:150]
+        self.assertEqual(pp.find_loops("前文" + short * 4 + short[:100]), [])
+        # A unit of markup alone is no loop.
+        row = "<tr>" + "<td></td>" * 30 + "</tr>"
+        self.assertEqual(pp.find_loops("<table>" + row * 6), [])
+
     def test_cut_off_draft_with_no_loop_is_merged_as_far_as_it_goes(self):
         body = "臣查此等字跡任承恩既經搜出即應隨折進呈"
         record, text, client = self.run_page(body + "今移送臣處", body, {"truncated": True, "finishReason": "length"})

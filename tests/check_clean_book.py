@@ -92,6 +92,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -532,6 +533,40 @@ def all_checks(tmp: Path) -> None:
                                                                  f"{STEM}.edited-20260101T000000.md"])
           and f"freed {clean_book.mb(whole)}" in lines[-1],
           f"--all: the folder and the unedited draft copy gone, nothing else beside the PDF touched ({lines[-1][:160]})")
+    # The run records, kept first beside the folder: the sealed pages'
+    # records and both engines' drafts, no picture.
+    archives = sorted((book.parent / clean_book.RECORDS_DIR).glob(f"{book.name}-*.tar.gz"))
+    names = []
+    if len(archives) == 1:
+        with tarfile.open(archives[0]) as archive:
+            names = archive.getnames()
+            sealed = archive.extractfile(f"{book.name}/proofread/page-0001.json")
+            sealed_ok = sealed is not None and json.loads(sealed.read().decode("utf-8")).get("scanPage") == 1
+    check(len(archives) == 1 and sealed_ok and f"run records kept in {archives[0]}" in lines[-1]
+          and any(n.startswith(f"{book.name}/ocr-paddle/page-") for n in names)
+          and any(n.startswith(f"{book.name}/ocr-hunyuan/page-") for n in names)
+          and f"{book.name}/finish/doubts.json" in names
+          and not any(n.endswith((".png", ".jpg")) for n in names),
+          f"--all: the run records kept first, text only ({len(archives)} archive(s), {len(names)} files)")
+
+
+def records_refused_checks(tmp: Path) -> None:
+    """--all when the run records cannot be kept: refused, nothing removed;
+    --no-records removes the folder without them."""
+    book, pdf = delivered_book(tmp, "records")
+    for name in clean_book.personal(book):        # the person's files: --all is refused over them
+        path = book / name.rstrip("/")
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    blocked = book.parent / clean_book.RECORDS_DIR
+    blocked.write_text("a file where the records' folder goes", encoding="utf-8")
+    before = snapshot(book)
+    code, lines = run(book, "--all")
+    check(code == 3 and result_ok(lines, 3) and "the run records could not be kept" in lines[-1]
+          and "--no-records" in lines[-1] and snapshot(book) == before,
+          f"--all with no room for the run records: refused, nothing removed ({lines[-1][:160]})")
+    code, lines = run(book, "--all", "--no-records")
+    check(code == 0 and not book.exists() and "run records" not in lines[-1] and blocked.is_file(),
+          f"--all --no-records: the folder goes without its records ({lines[-1][:120]})")
 
 
 def pdf_inside_checks(tmp: Path) -> None:
@@ -932,6 +967,7 @@ def main() -> int:
         default_checks(tmp)
         edited_checks(tmp)
         all_checks(tmp)
+        records_refused_checks(tmp)
         pdf_inside_checks(tmp)
         fallback_checks(tmp)
         symlink_checks(tmp)
